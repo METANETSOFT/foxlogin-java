@@ -13,7 +13,7 @@ Maven:
 <dependency>
   <groupId>app.foxlogin</groupId>
   <artifactId>foxlogin</artifactId>
-  <version>0.1.0</version>
+  <version>0.3.0</version>
 </dependency>
 ```
 
@@ -21,13 +21,21 @@ Maven:
 
 ```java
 import app.foxlogin.FoxLoginClient;
+import app.foxlogin.SignInResult;
 import app.foxlogin.User;
 
 FoxLoginClient fox = FoxLoginClient.builder("pk_live_eu_...").build();
 
 fox.signUp("ada@example.com", "s3cret!", "TR", "Ada Lovelace");
 // ... user receives a verification code by email ...
-User user = fox.verifySignUp("ada@example.com", "123456"); // signs in, session is stored
+SignInResult result = fox.verifySignUp("ada@example.com", "123456");
+
+if (result instanceof SignInResult.SignedIn signedIn) {
+    User user = signedIn.user(); // signed in, session is already stored
+} else if (result instanceof SignInResult.MfaRequired mfaRequired) {
+    // ask the user for their TOTP/recovery code, then:
+    User user = fox.verifyMfa(mfaRequired.mfaToken(), "123456"); // signs in, session is stored
+}
 
 String accessToken = fox.getToken(); // refreshes automatically when near expiry
 // send accessToken to your backend as `Authorization: Bearer <accessToken>`
@@ -41,6 +49,21 @@ fox.onChange(state -> {
 });
 
 fox.signOut();
+```
+
+`signIn`, `verifySignUp`, `signInWithCode` and `confirmPasswordReset` all return this
+`SignInResult`: `SignedIn` when no second factor is configured, or `MfaRequired` when the user has
+TOTP on — nothing is stored until `verifyMfa` succeeds.
+
+### Passwordless sign-in and password reset
+
+```java
+fox.sendSignInCode("ada@example.com"); // always {"status": "code_sent"}
+SignInResult result = fox.signInWithCode("ada@example.com", "123456");
+
+fox.startPasswordReset("ada@example.com"); // always {"status": "code_sent"}
+SignInResult reset = fox.confirmPasswordReset("ada@example.com", "654321", "new-s3cret!");
+// confirmPasswordReset ends every other session
 ```
 
 The region is read from the publishable key (`pk_live_eu_...` -> `eu`); you never pass it
@@ -171,6 +194,11 @@ Every failed call throws `FoxLoginException` (unchecked), with:
 ```
 mvn -q -B test
 ```
+
+## SDK contract
+
+This SDK implements the client parts of [Fox Login's cross-SDK contract](SDK-SPEC.md) at
+version 0.3 (two-factor sign-in).
 
 ## License
 

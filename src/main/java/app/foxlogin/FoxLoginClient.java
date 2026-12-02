@@ -1,6 +1,7 @@
 package app.foxlogin;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.net.URI;
@@ -177,22 +178,70 @@ public final class FoxLoginClient {
         return post("/v1/client/sign_up", body, SignUpResult.class);
     }
 
-    public User verifySignUp(String email, String code) {
+    public SignInResult verifySignUp(String email, String code) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("email", email);
         body.put("code", code);
-        Session s = post("/v1/client/sign_up/verify", body, Session.class);
+        return completeSignIn("/v1/client/sign_up/verify", body);
+    }
+
+    public SignInResult signIn(String email, String password) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("email", email);
+        body.put("password", password);
+        return completeSignIn("/v1/client/sign_in", body);
+    }
+
+    /** Emails a sign-in code. Always resolves to {@code {"status": "code_sent"}}. */
+    public CodeSentResult sendSignInCode(String email) {
+        Map<String, Object> body = Map.of("email", email);
+        return post("/v1/client/sign_in/email_code", body, CodeSentResult.class);
+    }
+
+    /** Signs in with the emailed code (passwordless). */
+    public SignInResult signInWithCode(String email, String code) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("email", email);
+        body.put("code", code);
+        return completeSignIn("/v1/client/sign_in/email_code/verify", body);
+    }
+
+    /** Emails a password reset code. Always resolves to {@code {"status": "code_sent"}}. */
+    public CodeSentResult startPasswordReset(String email) {
+        Map<String, Object> body = Map.of("email", email);
+        return post("/v1/client/password_reset", body, CodeSentResult.class);
+    }
+
+    /** Sets the new password with the emailed code, ends all other sessions and signs in. */
+    public SignInResult confirmPasswordReset(String email, String code, String password) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("email", email);
+        body.put("code", code);
+        body.put("password", password);
+        return completeSignIn("/v1/client/password_reset/confirm", body);
+    }
+
+    /** Second step when a sign-in returned {@link SignInResult.MfaRequired}: a TOTP or recovery code. */
+    public User verifyMfa(String mfaToken, String code) {
+        Map<String, Object> body = Map.of("mfa_token", mfaToken, "code", code);
+        Session s = post("/v1/client/sign_in/mfa", body, Session.class);
         saveSession(s.user(), s.toTokenPair());
         return s.user();
     }
 
-    public User signIn(String email, String password) {
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put("email", email);
-        body.put("password", password);
-        Session s = post("/v1/client/sign_in", body, Session.class);
-        saveSession(s.user(), s.toTokenPair());
-        return s.user();
+    /**
+     * Posts a sign-in-shaped request and interprets the response: either a {@link Session}
+     * (stored, {@link SignInResult.SignedIn} returned) or {@code {"status":"mfa_required",
+     * "mfa_token"}} (nothing stored, {@link SignInResult.MfaRequired} returned).
+     */
+    private SignInResult completeSignIn(String path, Map<String, Object> body) {
+        SignInResponse r = post(path, body, SignInResponse.class);
+        if ("mfa_required".equals(r.status())) {
+            return new SignInResult.MfaRequired(r.mfaToken());
+        }
+        TokenPair tokenPair = new TokenPair(r.sessionId(), r.accessToken(), r.refreshToken(), r.tokenType(), r.expiresIn());
+        saveSession(r.user(), tokenPair);
+        return new SignInResult.SignedIn(r.user());
     }
 
     /**
@@ -303,5 +352,18 @@ public final class FoxLoginClient {
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     record StoredSession(User user, String refreshToken, String accessToken, long expiresAtMillis) {
+    }
+
+    /** Either a full {@link Session} or {@code {"status":"mfa_required","mfa_token"}}. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    record SignInResponse(
+            String status,
+            User user,
+            @JsonProperty("mfa_token") String mfaToken,
+            @JsonProperty("session_id") String sessionId,
+            @JsonProperty("access_token") String accessToken,
+            @JsonProperty("refresh_token") String refreshToken,
+            @JsonProperty("token_type") String tokenType,
+            @JsonProperty("expires_in") long expiresIn) {
     }
 }

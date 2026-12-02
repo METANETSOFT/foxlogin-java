@@ -81,7 +81,9 @@ class FoxLoginClientTest {
             List<String> states = new CopyOnWriteArrayList<>();
             fox.onChange(s -> states.add(s instanceof AuthState.SignedIn ? "signed_in" : "signed_out"));
 
-            User user = fox.signIn("a@b.com", "pw");
+            SignInResult result = fox.signIn("a@b.com", "pw");
+            assertTrue(result instanceof SignInResult.SignedIn);
+            User user = ((SignInResult.SignedIn) result).user();
             assertEquals("usr_eu_1", user.id());
 
             String sentKey = server.calls().get(0).headers().get("X-Fox-Publishable-Key") != null
@@ -166,6 +168,54 @@ class FoxLoginClientTest {
             assertEquals(429, e.getStatus());
             assertEquals(60L, e.getRetryAfter());
             assertTrue(e.isRetryable());
+        }
+    }
+
+    @Test
+    void passwordlessAndResetCallsHitTheRightPathsAndStoreTheSession() throws IOException {
+        try (TestHttpServer server = new TestHttpServer(Map.of(
+                "/v1/client/sign_in/email_code", call -> TestHttpServer.Response.json(202, "{\"status\":\"code_sent\"}"),
+                "/v1/client/sign_in/email_code/verify", call -> TestHttpServer.Response.json(200, json(sessionMap("at7", "rt7", 600))),
+                "/v1/client/password_reset", call -> TestHttpServer.Response.json(202, "{\"status\":\"code_sent\"}"),
+                "/v1/client/password_reset/confirm", call -> TestHttpServer.Response.json(200, json(sessionMap("at8", "rt8", 600)))))) {
+
+            FoxLoginClient fox = FoxLoginClient.builder("pk_live_tr_x").baseUrl(server.baseUrl()).build();
+
+            assertEquals("code_sent", fox.sendSignInCode("a@b.com").status());
+            fox.signInWithCode("a@b.com", "123456");
+            assertEquals("at7", fox.getToken());
+
+            assertEquals("code_sent", fox.startPasswordReset("a@b.com").status());
+            fox.confirmPasswordReset("a@b.com", "654321", "new-password");
+            assertEquals("at8", fox.getToken());
+        }
+    }
+
+    @Test
+    void mfaRequiredIsReturnedNothingIsStoredAndVerifyMfaFinishesTheSignIn() throws IOException {
+        try (TestHttpServer server = new TestHttpServer(Map.of(
+                "/v1/client/sign_in", call -> TestHttpServer.Response.json(200, "{\"status\":\"mfa_required\",\"mfa_token\":\"mfa_abc\"}"),
+                "/v1/client/sign_in/mfa", call -> {
+                    try {
+                        Map<?, ?> body = MAPPER.readValue(call.body(), Map.class);
+                        boolean ok = "mfa_abc".equals(body.get("mfa_token")) && "123456".equals(body.get("code"));
+                        return TestHttpServer.Response.json(200, ok ? json(sessionMap("at9", "rt9", 600)) : "{}");
+                    } catch (IOException e) {
+                        throw new RuntimeException(e);
+                    }
+                }))) {
+
+            FoxLoginClient fox = FoxLoginClient.builder("pk_live_eu_x").baseUrl(server.baseUrl()).build();
+
+            SignInResult result = fox.signIn("a@b.com", "pw");
+            assertTrue(result instanceof SignInResult.MfaRequired);
+            String mfaToken = ((SignInResult.MfaRequired) result).mfaToken();
+            assertEquals("mfa_abc", mfaToken);
+            assertTrue(fox.getState() instanceof AuthState.SignedOut);
+
+            User user = fox.verifyMfa(mfaToken, "123456");
+            assertEquals("usr_eu_1", user.id());
+            assertEquals("at9", fox.getToken());
         }
     }
 }
