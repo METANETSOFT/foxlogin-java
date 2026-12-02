@@ -35,9 +35,30 @@ class FoxLoginAdminTest {
     }
 
     @Test
-    void rejectsApiKeyWithoutFkPrefix() {
-        FoxLoginException e = assertThrows(FoxLoginException.class, () -> new FoxLoginAdmin("not_a_key"));
-        assertEquals("invalid_api_key", e.getCode());
+    void rejectsKeysThatAreNotSecretOrOrganizationKeys() {
+        for (String key : new String[] {"not_a_key", "pk_live_eu_x", null}) {
+            FoxLoginException e = assertThrows(FoxLoginException.class, () -> new FoxLoginAdmin(key));
+            assertEquals("invalid_api_key", e.getCode());
+            assertEquals("Use a secret key (sk_live_…) or an organization API key (fk_live_…).", e.getMessage());
+        }
+        assertThrows(FoxLoginException.class, () -> FoxLoginAdmin.builder("pk_live_eu_x").build());
+    }
+
+    @Test
+    void acceptsSecretKeyAndSendsItAsBearer() throws Exception {
+        try (TestHttpServer server = new TestHttpServer(Map.of(
+                "/v1/applications/app_1/users/usr_eu_1", call -> {
+                    try {
+                        return TestHttpServer.Response.json(200, json(userMap("a@b.com")));
+                    } catch (IOException ex) {
+                        throw new RuntimeException(ex);
+                    }
+                }))) {
+
+            FoxLoginAdmin admin = FoxLoginAdmin.builder("sk_live_eu_x").baseUrl(server.baseUrl()).build();
+            assertEquals("usr_eu_1", admin.users().get("app_1", "usr_eu_1").id());
+            assertEquals("Bearer sk_live_eu_x", server.calls().get(0).headers().get("Authorization").get(0));
+        }
     }
 
     @Test

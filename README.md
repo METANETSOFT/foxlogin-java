@@ -13,7 +13,7 @@ Maven:
 <dependency>
   <groupId>app.foxlogin</groupId>
   <artifactId>foxlogin</artifactId>
-  <version>0.3.0</version>
+  <version>0.3.1</version>
 </dependency>
 ```
 
@@ -152,20 +152,31 @@ public class FoxLoginAuthFilter extends OncePerRequestFilter {
 Downstream controllers read the authenticated user with
 `(SessionClaims) request.getAttribute(FoxLoginAuthFilter.CLAIMS_ATTRIBUTE)`.
 
-## Management API (server, API key)
+## Management API (server, secret key)
+
+Pass a secret key (`sk_live_...`) for one application, or an organization API key
+(`fk_live_...`) for all applications.
 
 ```java
 import app.foxlogin.FoxLoginAdmin;
 import app.foxlogin.Application;
 import app.foxlogin.User;
 
-FoxLoginAdmin admin = FoxLoginAdmin.builder("fk_live_...").build();
-
-Application app = admin.applications().create("My App", "EU", null, null, null);
-User user = admin.users().create(app.id(), "a@b.com", "DE", null, null, null, false);
+// A secret key belongs to one application. Copy it from the application's API keys tab.
+FoxLoginAdmin admin = FoxLoginAdmin.builder(System.getenv("FOXLOGIN_SECRET_KEY")).build();
+User user = admin.users().create("app_...", "a@b.com", "DE", null, null, null, false);
 ```
 
-Keep the API key (`fk_live_...`) on the server only. The management client is namespaced as
+A secret key works only inside its own application, within the role you gave it (Full access,
+Read and write users, Read only). For work across applications, such as creating a new
+application, use an organization API key (`fk_live_...`, page "API keys" in the dashboard):
+
+```java
+FoxLoginAdmin org = FoxLoginAdmin.builder(System.getenv("FOXLOGIN_API_KEY")).build();
+Application app = org.applications().create("My App", "EU", null, null, null);
+```
+
+Keep both keys on the server only. The management client is namespaced as
 `admin.applications()` / `admin.users()`, mirroring the TypeScript reference SDK's
 `admin.applications.*` / `admin.users.*`.
 

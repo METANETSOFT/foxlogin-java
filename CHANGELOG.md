@@ -2,6 +2,11 @@
 
 All notable changes to the Fox Login Java SDK are documented here.
 
+## 0.3.1
+
+- `FoxLoginAdmin` accepts per-application secret keys (`sk_live_…`) as well as organization API
+  keys (`fk_live_…`). Other keys throw `FoxLoginException` with code `invalid_api_key`.
+
 ## 0.3.0
 
 - **Breaking:** `signIn`, `verifySignUp`, `signInWithCode` and `confirmPasswordReset` now return a

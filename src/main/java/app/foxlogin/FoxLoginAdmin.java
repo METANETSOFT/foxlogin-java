@@ -17,10 +17,15 @@ import java.util.Map;
  * Management API client for your backend. Mirrors the TypeScript reference SDK's
  * {@code FoxLoginAdmin} ({@code server.ts}).
  *
+ * <p>Pass a secret key ({@code sk_live_…}) for one application, or an organization API key
+ * ({@code fk_live_…}) for all applications. Creating applications needs an organization key.
+ *
  * <pre>{@code
- * FoxLoginAdmin admin = FoxLoginAdmin.builder("fk_live_...").build();
- * Application app = admin.applications().create("My App", "EU", null, null, null);
- * User user = admin.users().create(app.id(), "a@b.com", "DE", null, null, null, false);
+ * FoxLoginAdmin admin = FoxLoginAdmin.builder(System.getenv("FOXLOGIN_SECRET_KEY")).build();
+ * User user = admin.users().create("app_...", "a@b.com", "DE", null, null, null, false);
+ *
+ * FoxLoginAdmin org = FoxLoginAdmin.builder(System.getenv("FOXLOGIN_API_KEY")).build(); // fk_live_...
+ * Application app = org.applications().create("My App", "EU", null, null, null);
  * }</pre>
  */
 public final class FoxLoginAdmin {
@@ -32,13 +37,27 @@ public final class FoxLoginAdmin {
     private final Applications applications = new Applications();
     private final Users users = new Users();
 
+    /**
+     * @param apiKey a secret key ({@code sk_live_…}) or an organization API key ({@code fk_live_…})
+     * @throws FoxLoginException {@code invalid_api_key} when the key starts with neither
+     *     {@code sk_} nor {@code fk_}
+     */
     public FoxLoginAdmin(String apiKey) {
         this(apiKey, null, null);
     }
 
+    /**
+     * @param apiKey a secret key ({@code sk_live_…}) or an organization API key ({@code fk_live_…})
+     * @param baseUrl overrides the Management API host; {@code null} for the default
+     * @param httpClient the HTTP client to use; {@code null} for a new one
+     * @throws FoxLoginException {@code invalid_api_key} when the key starts with neither
+     *     {@code sk_} nor {@code fk_}
+     */
     public FoxLoginAdmin(String apiKey, String baseUrl, HttpClient httpClient) {
-        if (apiKey == null || !apiKey.startsWith("fk_")) {
-            throw new FoxLoginException(0, "invalid_api_key", "Use a tenant API key (fk_live_...).", false, null, null, null);
+        if (apiKey == null || !(apiKey.startsWith("sk_") || apiKey.startsWith("fk_"))) {
+            throw new FoxLoginException(0, "invalid_api_key",
+                    "Use a secret key (sk_live_…) or an organization API key (fk_live_…).",
+                    false, null, null, null);
         }
         this.apiKey = apiKey;
         String resolved = baseUrl != null ? baseUrl : TokenVerifier.ISSUER;
@@ -46,6 +65,7 @@ public final class FoxLoginAdmin {
         this.httpClient = httpClient != null ? httpClient : HttpClient.newHttpClient();
     }
 
+    /** Starts a builder with a secret key ({@code sk_live_…}) or an organization API key ({@code fk_live_…}). */
     public static Builder builder(String apiKey) {
         return new Builder(apiKey);
     }
