@@ -1,0 +1,177 @@
+# Fox Login — Java SDK
+
+Official Java SDK for [Fox Login](https://foxlogin.app): end-user sign-up/sign-in, server-side
+session token verification, and the management API. Built on `java.net.http.HttpClient` and
+Jackson; no JWT library — EdDSA (Ed25519) verification is hand-rolled using the JDK's own
+`KeyFactory`/`Signature` support. Targets Java 17.
+
+## Install
+
+Maven:
+
+```xml
+<dependency>
+  <groupId>app.foxlogin</groupId>
+  <artifactId>foxlogin</artifactId>
+  <version>0.1.0</version>
+</dependency>
+```
+
+## Quick start — client (end user)
+
+```java
+import app.foxlogin.FoxLoginClient;
+import app.foxlogin.User;
+
+FoxLoginClient fox = FoxLoginClient.builder("pk_live_eu_...").build();
+
+fox.signUp("ada@example.com", "s3cret!", "TR", "Ada Lovelace");
+// ... user receives a verification code by email ...
+User user = fox.verifySignUp("ada@example.com", "123456"); // signs in, session is stored
+
+String accessToken = fox.getToken(); // refreshes automatically when near expiry
+// send accessToken to your backend as `Authorization: Bearer <accessToken>`
+
+fox.onChange(state -> {
+    if (state instanceof app.foxlogin.AuthState.SignedIn signedIn) {
+        System.out.println("signed in as " + signedIn.user().email());
+    } else {
+        System.out.println("signed out");
+    }
+});
+
+fox.signOut();
+```
+
+The region is read from the publishable key (`pk_live_eu_...` -> `eu`); you never pass it
+yourself. Override the host with `.baseUrl(...)` on the builder (tests, self-hosting). By
+default the session lives only in memory (`MemorySessionStorage`); implement `SessionStorage` to
+persist it (Keychain, Android Keystore / EncryptedSharedPreferences, an encrypted file, ...) and
+pass it to `.storage(...)`.
+
+`getToken()` is safe to call from multiple threads concurrently: if a refresh is already in
+flight, every caller shares its result instead of racing another refresh (refresh tokens
+rotate, so two parallel refreshes would otherwise look like reuse and end the session).
+
+## Quick start — server (token verification)
+
+```java
+import app.foxlogin.TokenVerifier;
+import app.foxlogin.SessionClaims;
+import app.foxlogin.FoxLoginException;
+
+TokenVerifier verifier = new TokenVerifier();
+
+try {
+    SessionClaims claims = verifier.verify(accessToken);
+    // claims.sub() -> user id, claims.rgn() -> region, claims.sid() -> session id, ...
+} catch (FoxLoginException e) {
+    // e.getCode() == "invalid_token" | "wrong_application"
+}
+```
+
+Restrict a token to one application:
+
+```java
+import app.foxlogin.VerifyOptions;
+
+SessionClaims claims = verifier.verify(accessToken, VerifyOptions.builder()
+        .applicationId("app_123")
+        .build());
+```
+
+`TokenVerifier` fetches the JWKS from `https://api.foxlogin.app/.well-known/jwks.json` by
+default (override with `VerifyOptions.builder().jwksUrl(...)`), caches it for an hour, and
+refetches once if a token's `kid` isn't in the cached set. Only `alg: "EdDSA"` is accepted —
+everything else, including `"none"`, is rejected before any signature is ever examined.
+
+### Spring Boot: authenticating requests with a filter
+
+```java
+import app.foxlogin.FoxLoginException;
+import app.foxlogin.SessionClaims;
+import app.foxlogin.TokenVerifier;
+import jakarta.servlet.FilterChain;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.stereotype.Component;
+import org.springframework.web.filter.OncePerRequestFilter;
+
+import java.io.IOException;
+
+@Component
+public class FoxLoginAuthFilter extends OncePerRequestFilter {
+
+    public static final String CLAIMS_ATTRIBUTE = "foxlogin.claims";
+
+    private final TokenVerifier verifier = new TokenVerifier();
+
+    @Override
+    protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
+            FilterChain chain) throws ServletException, IOException {
+        String header = request.getHeader("Authorization");
+        if (header == null || !header.startsWith("Bearer ")) {
+            response.sendError(HttpServletResponse.SC_UNAUTHORIZED, "Missing bearer token");
+            return;
+        }
+        try {
+            SessionClaims claims = verifier.verify(header.substring("Bearer ".length()));
+            request.setAttribute(CLAIMS_ATTRIBUTE, claims);
+            chain.doFilter(request, response);
+        } catch (FoxLoginException e) {
+            response.sendError(HttpServletResponse.SC_UNAUTHORIZED, e.getCode());
+        }
+    }
+}
+```
+
+Downstream controllers read the authenticated user with
+`(SessionClaims) request.getAttribute(FoxLoginAuthFilter.CLAIMS_ATTRIBUTE)`.
+
+## Management API (server, API key)
+
+```java
+import app.foxlogin.FoxLoginAdmin;
+import app.foxlogin.Application;
+import app.foxlogin.User;
+
+FoxLoginAdmin admin = FoxLoginAdmin.builder("fk_live_...").build();
+
+Application app = admin.applications().create("My App", "EU", null, null, null);
+User user = admin.users().create(app.id(), "a@b.com", "DE", null, null, null, false);
+```
+
+Keep the API key (`fk_live_...`) on the server only. The management client is namespaced as
+`admin.applications()` / `admin.users()`, mirroring the TypeScript reference SDK's
+`admin.applications.*` / `admin.users.*`.
+
+| Method | HTTP |
+|---|---|
+| `admin.applications().create(name, region, sector, userCountries, countryRestriction)` | `POST /v1/applications` |
+| `admin.applications().list()` | `GET /v1/applications` |
+| `admin.applications().get(appId)` | `GET /v1/applications/{appId}` |
+| `admin.users().create(appId, email, country, name, labels, password, emailVerified)` | `POST /v1/applications/{appId}/users` |
+| `admin.users().get(appId, userId)` | `GET /v1/applications/{appId}/users/{userId}` |
+
+A duplicate email on `users().create` throws `FoxLoginException` with code `email_exists` and
+`getDetails().get("user_id")` set to the existing user's id.
+
+## Errors
+
+Every failed call throws `FoxLoginException` (unchecked), with:
+
+- `getStatus()` — HTTP status, or `0` for a network/local failure.
+- `getCode()` — stable machine-readable code (e.g. `invalid_refresh_token`, `rate_limited`,
+  `email_exists`, `invalid_token`, `wrong_application`, `network_error`).
+- `isRetryable()`, `getRetryAfter()` (seconds, from `Retry-After`), `getRegion()`, `getDetails()`.
+
+## Building
+
+```
+mvn -q -B test
+```
+
+## License
+
+MIT — see [LICENSE](LICENSE).
