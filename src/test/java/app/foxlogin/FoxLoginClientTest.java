@@ -15,6 +15,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -283,9 +284,10 @@ class FoxLoginClientTest {
                             : TestHttpServer.Response.json(409, "{\"error\":{\"code\":\"field_taken\",\"message\":\"Taken\",\"details\":{\"field\":\"username\"}}}");
                 }))) {
 
-            FoxLoginClient fox = FoxLoginClient.builder("pk_live_eu_x").baseUrl(server.baseUrl()).build();
+            FoxLoginClient fox = FoxLoginClient.builder("pk_live_eu_x").baseUrl(server.baseUrl())
+                    .regionHosts(Map.of("TR", server.baseUrl())).build();
             fox.signUp("a@b.com", "pw", "TR", null, Map.of("username", "ayse", "plan", "pro"));
-            assertEquals(Map.of("username", "ayse", "plan", "pro"), body(server.calls().get(0)).get("profile"));
+            assertEquals(Map.of("username", "ayse", "plan", "pro"), body(lastCallTo(server, "/v1/client/sign_up")).get("profile"));
 
             FoxLoginException e = assertThrows(FoxLoginException.class,
                     () -> fox.signUp("b@b.com", "pw", "TR", null, Map.of("username", "taken")));
@@ -293,5 +295,151 @@ class FoxLoginClientTest {
             assertEquals("field_taken", e.getCode());
             assertEquals("username", e.getDetails().get("field"));
         }
+    }
+
+    private static TestHttpServer.RecordedCall lastCallTo(TestHttpServer server, String path) {
+        List<TestHttpServer.RecordedCall> calls = server.calls().stream().filter(c -> c.path().equals(path)).toList();
+        return calls.get(calls.size() - 1);
+    }
+
+    @Test
+    void profileReadAndUpdateWithTheAccessToken() throws IOException {
+        try (TestHttpServer server = new TestHttpServer(Map.of(
+                "/v1/client/sign_in", call -> TestHttpServer.Response.json(200, json(sessionMap("at1", "rt1", 600))),
+                "/v1/client/profile", call -> {
+                    Map<String, Object> u = new LinkedHashMap<>(userMap());
+                    if ("PATCH".equals(call.method())) {
+                        u.put("name", body(call).get("name"));
+                        u.put("profile", body(call).get("profile"));
+                    } else {
+                        u.put("profile", Map.of("username", "a"));
+                    }
+                    return TestHttpServer.Response.json(200, json(u));
+                }))) {
+
+            FoxLoginClient fox = FoxLoginClient.builder("pk_live_eu_x").baseUrl(server.baseUrl()).build();
+            FoxLoginException e = assertThrows(FoxLoginException.class, fox::getProfile);
+            assertEquals("signed_out", e.getCode());
+            assertEquals(401, e.getStatus());
+
+            fox.signIn("a@b.com", "pw");
+            assertEquals("a", fox.getProfile().profile().get("username"));
+            List<String> states = new CopyOnWriteArrayList<>();
+            fox.onChange(s -> states.add(s instanceof AuthState.SignedIn ? "signed_in" : "signed_out"));
+            User u = fox.updateProfile("Ece", Map.of("username", "ece"));
+            assertEquals("Ece", u.name());
+            assertEquals("ece", fox.getUser().profile().get("username"));
+            assertEquals(List.of("signed_in"), states);
+
+            TestHttpServer.RecordedCall call = lastCallTo(server, "/v1/client/profile");
+            assertEquals("PATCH", call.method());
+            assertEquals(List.of("Bearer at1"), call.headers().get("Authorization"));
+            assertEquals(Map.of("name", "Ece", "profile", Map.of("username", "ece")), body(call));
+        }
+    }
+
+    @Test
+    void multiRegionSignUpGoesToTheCountrysRegionSignInToTheAddresssRegion() throws IOException {
+        Map<String, Object> trSession = sessionMap("at3", "rt3", 600);
+        Map<String, Object> trUser = new LinkedHashMap<>(userMap());
+        trUser.put("id", "usr_tr_1");
+        trUser.put("region", "TR");
+        trUser.put("country", "TR");
+        trSession.put("user", trUser);
+        Map<String, Object> pair = new LinkedHashMap<>(sessionMap("at4", "rt4", 600));
+        pair.remove("user");
+        String wrongRegion = "{\"error\":{\"code\":\"wrong_region\",\"message\":\"x\","
+                + "\"details\":{\"region\":\"TR\",\"host\":\"https://tr.auth.foxlogin.app\"}}}";
+        String invalidCredentials = "{\"error\":{\"code\":\"invalid_credentials\",\"message\":\"x\"}}";
+
+        try (TestHttpServer tr = new TestHttpServer(Map.of(
+                "/v1/client/sign_up", call -> TestHttpServer.Response.json(202, "{\"status\":\"verification_sent\"}"),
+                "/v1/client/sign_up/verify", call -> TestHttpServer.Response.json(200, json(trSession)),
+                "/v1/client/sign_in", call -> TestHttpServer.Response.json(200, json(trSession)),
+                "/v1/client/token", call -> TestHttpServer.Response.json(200, json(pair)),
+                "/v1/client/sign_out", call -> new TestHttpServer.Response(204, null, Map.of())));
+             TestHttpServer eu = new TestHttpServer(Map.of(
+                "/v1/client/app", call -> TestHttpServer.Response.json(200, "{\"regions\":{\"hosts\":{"
+                        + "\"EU\":\"https://eu.auth.foxlogin.app\",\"TR\":\"https://tr.auth.foxlogin.app\"},"
+                        + "\"countries\":{\"TR\":\"TR\"},\"default\":\"EU\"}}"),
+                "/v1/client/sign_up", call -> TestHttpServer.Response.json(409, wrongRegion),
+                "/v1/client/sign_up/verify", call -> TestHttpServer.Response.json(401, invalidCredentials),
+                "/v1/client/sign_in", call -> TestHttpServer.Response.json(401, invalidCredentials),
+                "/v1/client/locate", call -> {
+                    boolean isTr = ((String) body(call).get("email")).endsWith(".tr");
+                    return TestHttpServer.Response.json(200, isTr
+                            ? "{\"region\":\"TR\",\"host\":\"https://tr.auth.foxlogin.app\"}"
+                            : "{\"region\":\"EU\",\"host\":\"https://eu.auth.foxlogin.app\"}");
+                }))) {
+
+            Map<String, String> hosts = Map.of("eu", eu.baseUrl(), "TR", tr.baseUrl() + "/");
+            FoxLoginClient fox = FoxLoginClient.builder("pk_live_eu_x").baseUrl(eu.baseUrl()).regionHosts(hosts).build();
+            assertEquals("TR", fox.regionForCountry("tr"));
+            assertEquals("EU", fox.regionForCountry("DE"));
+
+            fox.signUp("ayse@anka.com.tr", "correct horse battery", "tr", null);
+            assertEquals(1, tr.countCallsTo("/v1/client/sign_up"));
+            assertEquals(0, eu.countCallsTo("/v1/client/sign_up"), "never sent to the wrong region");
+            assertEquals(1, eu.countCallsTo("/v1/client/app"), "app config is cached");
+
+            fox.verifySignUp("ayse@anka.com.tr", "123456");
+            assertEquals(0, eu.countCallsTo("/v1/client/locate"), "the sign-up host is remembered");
+            assertEquals("TR", fox.getUser().region());
+            assertEquals("at4", fox.refresh());
+            assertEquals(1, tr.countCallsTo("/v1/client/token"), "refresh at the session's region");
+            fox.signOut();
+            assertEquals(1, tr.countCallsTo("/v1/client/sign_out"));
+
+            // A country the app config maps to EU, but EU answers wrong_region: retried once at TR.
+            fox.signUp("mehmet@anka.com.tr", "correct horse battery", "DE", null);
+            assertEquals(1, eu.countCallsTo("/v1/client/sign_up"));
+            assertEquals(2, tr.countCallsTo("/v1/client/sign_up"));
+
+            FoxLoginClient fresh = FoxLoginClient.builder("pk_live_eu_x").baseUrl(eu.baseUrl()).regionHosts(hosts).build();
+            fresh.signIn("ayse@anka.com.tr", "correct horse battery");
+            assertEquals(1, eu.countCallsTo("/v1/client/locate"));
+            assertEquals(0, eu.countCallsTo("/v1/client/sign_in"));
+            assertEquals("usr_tr_1", fresh.getUser().id());
+
+            int before = eu.calls().size() + tr.calls().size();
+            FoxLoginException badEmail = assertThrows(FoxLoginException.class,
+                    () -> fresh.signUp("not-an-email", "x".repeat(10), "DE", null));
+            assertEquals("invalid_email", badEmail.getCode());
+            assertEquals(0, badEmail.getStatus());
+            assertEquals("email", badEmail.getDetails().get("field"));
+            FoxLoginException badPhone = assertThrows(FoxLoginException.class,
+                    () -> fresh.signUp("a@b.co", "x".repeat(10), "DE", null, Map.of("phone", "0532 123")));
+            assertEquals("invalid_field", badPhone.getCode());
+            assertEquals(0, badPhone.getStatus());
+            assertEquals("phone", badPhone.getDetails().get("field"));
+            assertEquals(before, eu.calls().size() + tr.calls().size(), "nothing sent");
+        }
+    }
+
+    @Test
+    void checkAvailabilityPostsFieldAndValue() throws IOException {
+        try (TestHttpServer server = new TestHttpServer(Map.of(
+                "/v1/client/check", call -> TestHttpServer.Response.json(200,
+                        "{\"field\":\"username\",\"value\":\"ece\",\"available\":true}")))) {
+            FoxLoginClient fox = FoxLoginClient.builder("pk_live_eu_x").baseUrl(server.baseUrl()).build();
+            Availability a = fox.checkAvailability("username", "ece");
+            assertTrue(a.available());
+            assertEquals("ece", a.value());
+            assertEquals(Map.of("field", "username", "value", "ece"), body(server.calls().get(0)));
+        }
+    }
+
+    @Test
+    void validators() {
+        assertTrue(Validators.isValidEmail("ayse@anka.com.tr"));
+        assertFalse(Validators.isValidEmail("ayse@anka"));
+        assertFalse(Validators.isValidEmail("a b@c.de"));
+        assertFalse(Validators.isValidEmail("a@b..co"));
+        assertEquals("+905321234567", Validators.normalizePhone("+90 (532) 123-45-67"));
+        assertFalse(Validators.isValidPhone("05321234567"), "needs + and the country code");
+        assertTrue(Validators.isValidPhone("+1 415 555 2671"));
+        assertTrue(Validators.isValidUsername("ece_k"));
+        assertFalse(Validators.isValidUsername("ec"));
+        assertFalse(Validators.isValidUsername("a@b"));
     }
 }

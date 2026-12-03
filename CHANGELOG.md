@@ -2,6 +2,22 @@
 
 All notable changes to the Fox Login Java SDK are documented here.
 
+## 0.6.0 — 2026-12-04
+
+This SDK skipped 0.5.0; its profile calls ship here.
+
+- Multi-region: users are stored in their country's region. `signUp` sends to the region of
+  `country` (and retries once at the right region on `wrong_region`); `signIn`, email codes and
+  password reset ask `/v1/client/locate` first; refresh, sign-out, 2FA and profile calls go to
+  the session's region; `exchangeGoogleCode(code, region)` exchanges at `fox_region`. New
+  `regionForCountry(country)` and the builder's `regionHosts(...)`; `getAppConfig()` is cached
+  and `AppConfig.regions()` holds the region map.
+- `getProfile()` and `updateProfile(name, profile)`: the signed-in user reads and changes their
+  own details (only fields the application marks "user can edit"); the stored user is updated.
+- `Validators.isValidEmail`, `isValidPhone`, `normalizePhone`, `isValidUsername` (international
+  phone numbers with the country code) and `checkAvailability(field, value)` for usernames and
+  phone numbers. `signUp` rejects a malformed email or phone before sending.
+
 ## 0.4.0 — 2026-12-03
 
 - Google sign-in: `FoxLoginClient.googleSignInUrl(redirectUri, state, country)`,

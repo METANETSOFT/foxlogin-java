@@ -13,7 +13,7 @@ Maven:
 <dependency>
   <groupId>app.foxlogin</groupId>
   <artifactId>foxlogin</artifactId>
-  <version>0.4.0</version>
+  <version>0.6.0</version>
 </dependency>
 ```
 
@@ -76,6 +76,32 @@ pass it to `.storage(...)`.
 flight, every caller shares its result instead of racing another refresh (refresh tokens
 rotate, so two parallel refreshes would otherwise look like reuse and end the session).
 
+### Where users are stored
+
+You never pick a region. Each user is stored in the region of the country they choose at
+sign-up (Türkiye -> TR, every other country -> EU), and the SDK sends every call to the right
+place: sign-up to the country's region, sign-in and codes to the region that has the address,
+session calls (refresh, sign-out, 2FA, profile) to the user's region. Your code is the same for
+every user. `fox.regionForCountry("TR")` tells you the region; for tests or self-hosting,
+override hosts with `.regionHosts(Map.of("EU", "http://localhost:8081", "TR", "http://localhost:8082"))`.
+
+### Check input before sending
+
+```java
+import app.foxlogin.Validators;
+
+Validators.isValidEmail("ayse@anka.com.tr");      // true
+Validators.normalizePhone("+90 532 123 45 67");   // "+905321234567" (the country code is required)
+Validators.isValidPhone("0532 123 45 67");        // false
+Validators.isValidUsername("ece_k");              // true
+Availability a = fox.checkAvailability("username", "ece"); // a.available()
+```
+
+`checkAvailability` works for usernames and phone numbers (unique in the application across all
+regions). Email addresses are never checked this way, so nobody can find out which addresses
+have accounts. `signUp` throws `invalid_email` / `invalid_field` (status 0) for a malformed email
+or phone before sending anything.
+
 ### Sign in with Google
 
 ```java
@@ -85,7 +111,8 @@ response.sendRedirect(fox.googleSignInUrl("https://your.app/auth/callback", stat
 
 // https://your.app/auth/callback — compare request.getParameter("state") first, then:
 if (request.getParameter("fox_code") != null) {
-    SignInResult r = fox.exchangeGoogleCode(request.getParameter("fox_code")); // SignedIn or MfaRequired
+    SignInResult r = fox.exchangeGoogleCode(request.getParameter("fox_code"),
+            request.getParameter("fox_region")); // SignedIn or MfaRequired, at the user's region
 } else if ("country_required".equals(request.getParameter("fox_status"))) {
     SignInResult r = fox.completeGoogleSignUp(request.getParameter("fox_ticket"), "TR"); // ask the user
 } else if (request.getParameter("fox_error") != null) {
@@ -108,6 +135,16 @@ A missing or invalid field throws `FoxLoginException` with code `missing_field` 
 `invalid_field` (400) or `field_taken` (409); `e.getDetails().get("field")` names the field. A
 sign-in method that is off answers `method_disabled` (403). `User.profile()` holds the field
 values.
+
+### Users edit their profile
+
+```java
+User me = fox.getProfile();
+fox.updateProfile("Ece", Map.of("username", "ece")); // only "user can edit" fields
+```
+
+`updateProfile` errors: `field_not_editable`, `missing_field`, `invalid_field` (400),
+`field_taken` (409); both calls throw `signed_out` (401) when nobody is signed in.
 
 ## Quick start — server (token verification)
 

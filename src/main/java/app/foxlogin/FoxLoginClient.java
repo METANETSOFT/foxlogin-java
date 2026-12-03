@@ -9,7 +9,9 @@ import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -30,6 +32,11 @@ import java.util.regex.Pattern;
  * fox.verifySignUp("a@b.com", "123456");
  * String token = fox.getToken(); // send to your backend as Bearer
  * }</pre>
+ *
+ * <p>Users are stored in their country's region (Türkiye -> TR, every other country -> EU). The
+ * client sends each call to the right region: sign-up to the country's region, sign-in, codes and
+ * password reset to the region that has the address ({@code /v1/client/locate}), session calls
+ * (refresh, sign-out, 2FA, profile) to the signed-in user's region.
  */
 public final class FoxLoginClient {
 
@@ -44,6 +51,14 @@ public final class FoxLoginClient {
     private final String storageKey;
     private final Set<Consumer<AuthState>> listeners = ConcurrentHashMap.newKeySet();
     private final ReentrantLock refreshLock = new ReentrantLock();
+    /** Region (upper-case) -> host overrides from {@link Builder#regionHosts(Map)}. */
+    private final Map<String, String> hostOverrides;
+    /** Email (trimmed, lower-case) -> host of its region, from sign-up or {@code locate}. */
+    private final Map<String, String> emailHosts = new ConcurrentHashMap<>();
+    /** MFA token -> host that issued it. */
+    private final Map<String, String> mfaHosts = new ConcurrentHashMap<>();
+    private final Object configLock = new Object();
+    private volatile AppConfig config;
 
     private volatile StoredSession session;
     private CompletableFuture<String> inflightRefresh;
@@ -68,14 +83,29 @@ public final class FoxLoginClient {
         private String baseUrl;
         private SessionStorage storage;
         private HttpClient httpClient;
+        private Map<String, String> regionHosts;
 
         private Builder(String publishableKey) {
             this.publishableKey = publishableKey;
         }
 
-        /** Override the region host (tests, self-hosting). */
+        /**
+         * Override the entry region host (tests, self-hosting): the host of the publishable key's
+         * region, used for app config, locate and availability checks. Unless
+         * {@link #regionHosts(Map)} names that region too, it also serves as that region's host.
+         */
         public Builder baseUrl(String baseUrl) {
             this.baseUrl = baseUrl;
+            return this;
+        }
+
+        /**
+         * Override region hosts (tests, self-hosting), e.g.
+         * {@code Map.of("EU", "http://localhost:8081", "TR", "http://localhost:8082")}. Keys are
+         * regions (case-insensitive); overrides win over the hosts Fox Login reports.
+         */
+        public Builder regionHosts(Map<String, String> regionHosts) {
+            this.regionHosts = regionHosts;
             return this;
         }
 
@@ -105,10 +135,118 @@ public final class FoxLoginClient {
         this.storage = b.storage != null ? b.storage : new MemorySessionStorage();
         this.httpClient = b.httpClient != null ? b.httpClient : HttpClient.newHttpClient();
         this.storageKey = "foxlogin:" + publishableKey.substring(0, Math.min(24, publishableKey.length()));
+        Map<String, String> overrides = new HashMap<>();
+        if (b.regionHosts != null) {
+            b.regionHosts.forEach((region, host) -> overrides.put(region.toUpperCase(Locale.ROOT), stripSlash(host)));
+        }
+        if (b.baseUrl != null) {
+            overrides.putIfAbsent(regionFromPublishableKey(b.publishableKey).toUpperCase(Locale.ROOT), this.baseUrl);
+        }
+        this.hostOverrides = Map.copyOf(overrides);
         loadSession();
     }
 
     public String getBaseUrl() {
+        return baseUrl;
+    }
+
+    private static String stripSlash(String host) {
+        return host.endsWith("/") ? host.substring(0, host.length() - 1) : host;
+    }
+
+    private AppConfig appConfigOrNull() {
+        try {
+            return getAppConfig();
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** Host of a region: an override, the application's map, or {@code https://<region>.auth.foxlogin.app}. */
+    private String hostOf(String region) {
+        String r = region.toUpperCase(Locale.ROOT);
+        String override = hostOverrides.get(r);
+        if (override != null) {
+            return override;
+        }
+        AppConfig cfg = appConfigOrNull();
+        if (cfg != null && cfg.regions() != null && cfg.regions().hosts() != null) {
+            String host = cfg.regions().hosts().get(r);
+            if (host != null) {
+                return stripSlash(host);
+            }
+        }
+        return "https://" + r.toLowerCase(Locale.ROOT) + ".auth.foxlogin.app";
+    }
+
+    /**
+     * Which region a country's users are stored in, from the application's map
+     * ({@link AppConfig#regions()}); without one, {@code TR} for Türkiye and {@code EU} for every
+     * other country.
+     *
+     * @param country ISO 3166-1 alpha-2 code, any case
+     * @return the region, e.g. {@code "TR"} or {@code "EU"}
+     */
+    public String regionForCountry(String country) {
+        String c = country == null ? "" : country.strip().toUpperCase(Locale.ROOT);
+        AppConfig cfg = appConfigOrNull();
+        AppConfig.Regions regions = cfg != null ? cfg.regions() : null;
+        if (regions != null) {
+            if (regions.countries() != null && regions.countries().get(c) != null) {
+                return regions.countries().get(c);
+            }
+            if (regions.defaultRegion() != null) {
+                return regions.defaultRegion();
+            }
+        }
+        return "TR".equals(c) ? "TR" : "EU";
+    }
+
+    /**
+     * The region host where this address signs in (asks Fox Login once per address and caches
+     * it). Fox Login answers without telling whether the address has an account. Older,
+     * single-region servers: falls back to the entry host without caching.
+     */
+    private String hostForEmail(String email) {
+        if (email == null) {
+            return baseUrl;
+        }
+        String k = email.strip().toLowerCase(Locale.ROOT);
+        String known = emailHosts.get(k);
+        if (known != null) {
+            return known;
+        }
+        Located located;
+        try {
+            located = post("/v1/client/locate", Map.of("email", email), Located.class);
+        } catch (FoxLoginException e) {
+            if ("rate_limited".equals(e.getCode()) || "invalid_publishable_key".equals(e.getCode())) {
+                throw e;
+            }
+            return baseUrl;
+        } catch (RuntimeException e) {
+            return baseUrl;
+        }
+        if (located == null || located.region() == null || located.host() == null) {
+            return baseUrl;
+        }
+        String override = hostOverrides.get(located.region().toUpperCase(Locale.ROOT));
+        String host = override != null ? override : stripSlash(located.host());
+        emailHosts.put(k, host);
+        return host;
+    }
+
+    /** Host of the session's region: stored with the session, else derived from the user's region. */
+    private String sessionHost(StoredSession s) {
+        if (s == null) {
+            return baseUrl;
+        }
+        if (s.host() != null) {
+            return s.host();
+        }
+        if (s.user() != null && s.user().region() != null) {
+            return hostOf(s.user().region());
+        }
         return baseUrl;
     }
 
@@ -149,9 +287,15 @@ public final class FoxLoginClient {
         }
     }
 
-    private void saveSession(User user, TokenPair tokenPair) {
+    /** Stores a session; {@code host} {@code null} keeps the current session's host. */
+    private void saveSession(User user, TokenPair tokenPair, String host) {
         long expiresAt = System.currentTimeMillis() + tokenPair.expiresIn() * 1000L;
-        StoredSession s = new StoredSession(user, tokenPair.refreshToken(), tokenPair.accessToken(), expiresAt);
+        StoredSession current = session;
+        String h = host != null ? host : (current != null ? current.host() : null);
+        persist(new StoredSession(h, user, tokenPair.refreshToken(), tokenPair.accessToken(), expiresAt));
+    }
+
+    private void persist(StoredSession s) {
         this.session = s;
         try {
             storage.set(storageKey, mapper.writeValueAsString(s));
@@ -159,6 +303,14 @@ public final class FoxLoginClient {
             // best effort; the in-memory session is still updated
         }
         emit();
+    }
+
+    private void updateStoredUser(User user) {
+        StoredSession s = session;
+        if (s == null) {
+            return;
+        }
+        persist(new StoredSession(s.host(), user, s.refreshToken(), s.accessToken(), s.expiresAtMillis()));
     }
 
     private void clearSession() {
@@ -170,16 +322,31 @@ public final class FoxLoginClient {
         }
     }
 
-    /** Always resolves to a verification-sent result, also when the address already has an account. */
+    /**
+     * Always resolves to a verification-sent result, also when the address already has an account.
+     * The request goes to the region of {@code country}; a malformed email throws
+     * {@code invalid_email} (status 0) before anything is sent.
+     */
     public SignUpResult signUp(String email, String password, String country, String name) {
         return signUp(email, password, country, name, null);
     }
 
     /**
      * Same as {@link #signUp(String, String, String, String)} with {@code profile}: the values of
-     * the application's user fields (see {@link #getAppConfig()}). {@code null} sends none.
+     * the application's user fields (see {@link #getAppConfig()}). {@code null} sends none. A
+     * non-empty {@code phone} value that is not an international number throws
+     * {@code invalid_field} (status 0, {@code details.field = "phone"}) before anything is sent.
      */
     public SignUpResult signUp(String email, String password, String country, String name, Map<String, Object> profile) {
+        if (!Validators.isValidEmail(email)) {
+            throw new FoxLoginException(0, "invalid_email", "Enter a valid email address.", false, null, null,
+                    Map.of("field", "email"));
+        }
+        Object phone = profile != null ? profile.get("phone") : null;
+        if (phone instanceof String p && !p.isBlank() && Validators.normalizePhone(p) == null) {
+            throw new FoxLoginException(0, "invalid_field", "phone: an international number such as +905321234567.",
+                    false, null, null, Map.of("field", "phone"));
+        }
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("email", email);
         body.put("password", password);
@@ -188,14 +355,43 @@ public final class FoxLoginClient {
         if (profile != null) {
             body.put("profile", profile);
         }
-        return post("/v1/client/sign_up", body, SignUpResult.class);
+        // The user is stored in their country's region: send the sign-up to that region's host.
+        String host = hostOf(regionForCountry(country));
+        SignUpResult result;
+        try {
+            result = post("/v1/client/sign_up", body, SignUpResult.class, host);
+        } catch (FoxLoginException e) {
+            if (!"wrong_region".equals(e.getCode()) || !(e.getDetails().get("host") instanceof String wrongRegionHost)) {
+                throw e;
+            }
+            Object region = e.getDetails().get("region");
+            String override = region != null ? hostOverrides.get(region.toString().toUpperCase(Locale.ROOT)) : null;
+            host = override != null ? override : stripSlash(wrongRegionHost);
+            result = post("/v1/client/sign_up", body, SignUpResult.class, host);
+        }
+        emailHosts.put(email.strip().toLowerCase(Locale.ROOT), host);
+        return result != null ? result : new SignUpResult("verification_sent");
     }
 
     /**
      * The application's public configuration: name, region, which sign-in methods are on, the
-     * providers and the user fields the sign-up form should show (off / optional / required).
+     * providers, the user fields the sign-up form should show (off / optional / required) and the
+     * regions. Fetched once and cached; a failed fetch is not cached.
      */
     public AppConfig getAppConfig() {
+        AppConfig cached = config;
+        if (cached != null) {
+            return cached;
+        }
+        synchronized (configLock) {
+            if (config == null) {
+                config = fetchAppConfig();
+            }
+            return config;
+        }
+    }
+
+    private AppConfig fetchAppConfig() {
         HttpRequest request = HttpRequest.newBuilder()
                 .uri(URI.create(baseUrl + "/v1/client/app"))
                 .header("X-Fox-Publishable-Key", publishableKey)
@@ -239,9 +435,88 @@ public final class FoxLoginClient {
      * {@link #completeGoogleSignUp}; {@code fox_error} means the sign-in did not finish.
      */
     public SignInResult exchangeGoogleCode(String code) {
+        return exchangeGoogleCode(code, null);
+    }
+
+    /**
+     * {@link #exchangeGoogleCode(String)} at the region that issued the code: pass the
+     * {@code fox_region} query parameter of the redirect URI ({@code eu}, {@code tr}; {@code null}
+     * uses the entry host).
+     */
+    public SignInResult exchangeGoogleCode(String code, String region) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("code", code);
-        return completeSignIn("/v1/client/oauth/token", body);
+        String host = region != null && !region.isBlank() ? hostOf(region) : baseUrl;
+        return completeSignIn("/v1/client/oauth/token", body, host);
+    }
+
+    /**
+     * Is this username or phone number valid and still free in the application (all regions)?
+     * Use it while the user types in a sign-up or profile form. Email addresses can't be checked
+     * (that would reveal which addresses have accounts): the server answers {@code invalid_field}.
+     *
+     * @param field {@code "username"} or {@code "phone"}
+     * @param value the value to check
+     */
+    public Availability checkAvailability(String field, String value) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("field", field);
+        body.put("value", value);
+        return post("/v1/client/check", body, Availability.class);
+    }
+
+    /** The signed-in user, fresh from the server, with their profile. Throws {@code signed_out} (401) when signed out. */
+    public User getProfile() {
+        return profileRequest("GET", null);
+    }
+
+    /** {@link #updateProfile(String, Map)} without a name change. */
+    public User updateProfile(Map<String, Object> profile) {
+        return updateProfile(null, profile);
+    }
+
+    /**
+     * The signed-in user changes their own details: {@code name} and the application's user fields
+     * marked "user can edit". {@code name} {@code null} leaves the name unchanged, {@code ""}
+     * removes it; a {@code null} value in {@code profile} removes that field unless it is
+     * required. Errors: {@code field_not_editable}, {@code missing_field}, {@code invalid_field}
+     * (400), {@code field_taken} (409), see {@code getDetails().get("field")}; {@code signed_out}
+     * (401) when signed out. The stored user is updated.
+     */
+    public User updateProfile(String name, Map<String, Object> profile) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        if (name != null) {
+            body.put("name", name);
+        }
+        if (profile != null) {
+            body.put("profile", profile);
+        }
+        return profileRequest("PATCH", body);
+    }
+
+    private User profileRequest(String method, Map<String, Object> body) {
+        String token = getToken();
+        if (token == null) {
+            throw new FoxLoginException(401, "signed_out", "Sign in first.");
+        }
+        HttpRequest.BodyPublisher publisher;
+        try {
+            publisher = body == null ? HttpRequest.BodyPublishers.noBody()
+                    : HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body));
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            throw new RuntimeException(e);
+        }
+        HttpRequest.Builder request = HttpRequest.newBuilder()
+                .uri(URI.create(sessionHost(session) + "/v1/client/profile"))
+                .header("Authorization", "Bearer " + token)
+                .header("Accept", "application/json")
+                .method(method, publisher);
+        if (body != null) {
+            request.header("Content-Type", "application/json");
+        }
+        User user = HttpSupport.send(httpClient, mapper, request.build(), User.class);
+        updateStoredUser(user);
+        return user;
     }
 
     /** New Google user: creates the account in the chosen country and signs in. */
@@ -249,7 +524,7 @@ public final class FoxLoginClient {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("ticket", ticket);
         body.put("country", country);
-        return completeSignIn("/v1/client/oauth/complete", body);
+        return completeSignIn("/v1/client/oauth/complete", body, baseUrl);
     }
 
     private static String encode(String value) {
@@ -260,20 +535,20 @@ public final class FoxLoginClient {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("email", email);
         body.put("code", code);
-        return completeSignIn("/v1/client/sign_up/verify", body);
+        return completeSignIn("/v1/client/sign_up/verify", body, hostForEmail(email));
     }
 
     public SignInResult signIn(String email, String password) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("email", email);
         body.put("password", password);
-        return completeSignIn("/v1/client/sign_in", body);
+        return completeSignIn("/v1/client/sign_in", body, hostForEmail(email));
     }
 
     /** Emails a sign-in code. Always resolves to {@code {"status": "code_sent"}}. */
     public CodeSentResult sendSignInCode(String email) {
         Map<String, Object> body = Map.of("email", email);
-        return post("/v1/client/sign_in/email_code", body, CodeSentResult.class);
+        return post("/v1/client/sign_in/email_code", body, CodeSentResult.class, hostForEmail(email));
     }
 
     /** Signs in with the emailed code (passwordless). */
@@ -281,13 +556,13 @@ public final class FoxLoginClient {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("email", email);
         body.put("code", code);
-        return completeSignIn("/v1/client/sign_in/email_code/verify", body);
+        return completeSignIn("/v1/client/sign_in/email_code/verify", body, hostForEmail(email));
     }
 
     /** Emails a password reset code. Always resolves to {@code {"status": "code_sent"}}. */
     public CodeSentResult startPasswordReset(String email) {
         Map<String, Object> body = Map.of("email", email);
-        return post("/v1/client/password_reset", body, CodeSentResult.class);
+        return post("/v1/client/password_reset", body, CodeSentResult.class, hostForEmail(email));
     }
 
     /** Sets the new password with the emailed code, ends all other sessions and signs in. */
@@ -296,14 +571,16 @@ public final class FoxLoginClient {
         body.put("email", email);
         body.put("code", code);
         body.put("password", password);
-        return completeSignIn("/v1/client/password_reset/confirm", body);
+        return completeSignIn("/v1/client/password_reset/confirm", body, hostForEmail(email));
     }
 
     /** Second step when a sign-in returned {@link SignInResult.MfaRequired}: a TOTP or recovery code. */
     public User verifyMfa(String mfaToken, String code) {
         Map<String, Object> body = Map.of("mfa_token", mfaToken, "code", code);
-        Session s = post("/v1/client/sign_in/mfa", body, Session.class);
-        saveSession(s.user(), s.toTokenPair());
+        String host = mfaHosts.getOrDefault(mfaToken, baseUrl);
+        Session s = post("/v1/client/sign_in/mfa", body, Session.class, host);
+        mfaHosts.remove(mfaToken);
+        saveSession(s.user(), s.toTokenPair(), host);
         return s.user();
     }
 
@@ -312,13 +589,16 @@ public final class FoxLoginClient {
      * (stored, {@link SignInResult.SignedIn} returned) or {@code {"status":"mfa_required",
      * "mfa_token"}} (nothing stored, {@link SignInResult.MfaRequired} returned).
      */
-    private SignInResult completeSignIn(String path, Map<String, Object> body) {
-        SignInResponse r = post(path, body, SignInResponse.class);
+    private SignInResult completeSignIn(String path, Map<String, Object> body, String host) {
+        SignInResponse r = post(path, body, SignInResponse.class, host);
         if ("mfa_required".equals(r.status())) {
+            mfaHosts.put(r.mfaToken(), host);
             return new SignInResult.MfaRequired(r.mfaToken());
         }
         TokenPair tokenPair = new TokenPair(r.sessionId(), r.accessToken(), r.refreshToken(), r.tokenType(), r.expiresIn());
-        saveSession(r.user(), tokenPair);
+        // The session belongs to the user's region (a Google sign-up may be created elsewhere).
+        String sessionHost = r.user() != null && r.user().region() != null ? hostOf(r.user().region()) : host;
+        saveSession(r.user(), tokenPair, sessionHost);
         return new SignInResult.SignedIn(r.user());
     }
 
@@ -381,8 +661,8 @@ public final class FoxLoginClient {
         }
         try {
             Map<String, Object> body = Map.of("refresh_token", s.refreshToken());
-            TokenPair t = post("/v1/client/token", body, TokenPair.class);
-            saveSession(s.user(), t);
+            TokenPair t = post("/v1/client/token", body, TokenPair.class, sessionHost(s));
+            saveSession(s.user(), t, null);
             return t.accessToken();
         } catch (FoxLoginException e) {
             if (e.getStatus() == 401) {
@@ -396,11 +676,12 @@ public final class FoxLoginClient {
     /** Ends the session on the server and locally (server call is best-effort). */
     public void signOut() {
         StoredSession s = session;
+        String host = s != null ? sessionHost(s) : baseUrl;
         clearSession();
         if (s != null) {
             try {
                 Map<String, Object> body = Map.of("refresh_token", s.refreshToken());
-                post("/v1/client/sign_out", body, Void.class);
+                post("/v1/client/sign_out", body, Void.class, host);
             } catch (Exception ignored) {
                 // already signed out locally; the server session expires on its own
             }
@@ -408,10 +689,14 @@ public final class FoxLoginClient {
     }
 
     private <T> T post(String path, Object body, Class<T> type) {
+        return post(path, body, type, baseUrl);
+    }
+
+    private <T> T post(String path, Object body, Class<T> type, String host) {
         try {
             String json = mapper.writeValueAsString(body);
             HttpRequest request = HttpRequest.newBuilder()
-                    .uri(URI.create(baseUrl + path))
+                    .uri(URI.create(host + path))
                     .header("X-Fox-Publishable-Key", publishableKey)
                     .header("Accept", "application/json")
                     .header("Content-Type", "application/json")
@@ -429,7 +714,12 @@ public final class FoxLoginClient {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
-    record StoredSession(User user, String refreshToken, String accessToken, long expiresAtMillis) {
+    record StoredSession(String host, User user, String refreshToken, String accessToken, long expiresAtMillis) {
+    }
+
+    /** {@code POST /v1/client/locate}: the region (and its host) where an address signs in. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    record Located(String region, String host) {
     }
 
     /** Either a full {@link Session} or {@code {"status":"mfa_required","mfa_token"}}. */

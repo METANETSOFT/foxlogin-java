@@ -19,7 +19,27 @@ public record AppConfig(
         @JsonProperty("sign_in") SignIn signIn,
         Providers providers,
         @JsonProperty("user_fields") UserFields userFields,
-        @JsonProperty("country_restriction") CountryRestriction countryRestriction) {
+        @JsonProperty("country_restriction") CountryRestriction countryRestriction,
+        /** Users live in their country's region: hosts per region and the country -> region map (may be {@code null}). */
+        Regions regions) {
+
+    /** An application configuration without {@link Regions} (the shape before 0.6.0). */
+    public AppConfig(String id, String name, String region, SignIn signIn, Providers providers,
+                     UserFields userFields, CountryRestriction countryRestriction) {
+        this(id, name, region, signIn, providers, userFields, countryRestriction, null);
+    }
+
+    /**
+     * Where users are stored: {@code hosts} maps a region ({@code EU}, {@code TR}) to its API host,
+     * {@code countries} maps a country to its region ({@code TR -> TR}); every other country goes
+     * to {@code defaultRegion}.
+     */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record Regions(
+            Map<String, String> hosts,
+            Map<String, String> countries,
+            @JsonProperty("default") String defaultRegion) {
+    }
 
     /** Which sign-in methods are on. */
     @JsonIgnoreProperties(ignoreUnknown = true)
