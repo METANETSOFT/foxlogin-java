@@ -218,4 +218,80 @@ class FoxLoginClientTest {
             assertEquals("at9", fox.getToken());
         }
     }
+
+    private static final String APP_CONFIG = "{\"id\":\"app_1\",\"name\":\"A\",\"region\":\"EU\","
+            + "\"sign_in\":{\"password\":true,\"email_code\":false},\"providers\":{\"google\":{\"enabled\":true}},"
+            + "\"user_fields\":{\"fields\":{\"username\":{\"mode\":\"required\",\"editable\":true}},"
+            + "\"custom\":[{\"key\":\"plan\",\"label\":\"Plan\",\"type\":\"select\",\"mode\":\"optional\",\"editable\":true,\"options\":[\"free\",\"pro\"]}]},"
+            + "\"country_restriction\":{\"mode\":\"all\",\"countries\":[]}}";
+
+    private static Map<?, ?> body(TestHttpServer.RecordedCall call) {
+        try {
+            return MAPPER.readValue(call.body(), Map.class);
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    @Test
+    void googleStartUrlCodeExchangeCountryStepAndAppConfig() throws IOException {
+        Map<String, Object> newUser = sessionMap("at8", "rt8", 600);
+        Map<String, Object> u = new LinkedHashMap<>(userMap());
+        u.put("country", "TR");
+        u.put("profile", Map.of("username", "ayse"));
+        newUser.put("user", u);
+        try (TestHttpServer server = new TestHttpServer(Map.of(
+                "/v1/client/oauth/token", call -> TestHttpServer.Response.json(200,
+                        "fx1".equals(body(call).get("code")) ? json(sessionMap("at7", "rt7", 600)) : "{}"),
+                "/v1/client/oauth/complete", call -> TestHttpServer.Response.json(200, json(newUser)),
+                "/v1/client/app", call -> TestHttpServer.Response.json(200, APP_CONFIG)))) {
+
+            FoxLoginClient eu = FoxLoginClient.builder("pk_live_eu_x").build();
+            assertEquals("https://eu.auth.foxlogin.app/v1/oauth/google/start?publishable_key=pk_live_eu_x"
+                            + "&redirect_uri=https%3A%2F%2Fa.example%2Fcb&state=s1&country=TR",
+                    eu.googleSignInUrl("https://a.example/cb", "s1", "TR"));
+            assertTrue(!eu.googleSignInUrl("https://a.example/cb").contains("state="));
+
+            FoxLoginClient fox = FoxLoginClient.builder("pk_live_eu_x").baseUrl(server.baseUrl()).build();
+            assertTrue(fox.exchangeGoogleCode("fx1") instanceof SignInResult.SignedIn);
+            assertEquals("at7", fox.getToken());
+
+            SignInResult done = fox.completeGoogleSignUp("fxc_1", "TR");
+            User user = ((SignInResult.SignedIn) done).user();
+            assertEquals("TR", user.country());
+            assertEquals("ayse", user.profile().get("username"));
+            assertEquals(Map.of("ticket", "fxc_1", "country", "TR"), body(server.calls().get(1)));
+
+            AppConfig app = fox.getAppConfig();
+            TestHttpServer.RecordedCall call = server.calls().get(2);
+            assertEquals("GET", call.method());
+            assertEquals(List.of("pk_live_eu_x"), call.headers().get("X-fox-publishable-key"));
+            assertTrue(!app.signIn().emailCode());
+            assertTrue(app.providers().google().enabled());
+            assertEquals("required", app.userFields().fields().get("username").mode());
+            assertEquals(List.of("free", "pro"), app.userFields().custom().get(0).options());
+        }
+    }
+
+    @Test
+    void signUpSendsProfileAndFieldErrorsExposeDetails() throws IOException {
+        try (TestHttpServer server = new TestHttpServer(Map.of(
+                "/v1/client/sign_up", call -> {
+                    Map<?, ?> profile = (Map<?, ?>) body(call).get("profile");
+                    return "ayse".equals(profile.get("username"))
+                            ? TestHttpServer.Response.json(202, "{\"status\":\"verification_sent\"}")
+                            : TestHttpServer.Response.json(409, "{\"error\":{\"code\":\"field_taken\",\"message\":\"Taken\",\"details\":{\"field\":\"username\"}}}");
+                }))) {
+
+            FoxLoginClient fox = FoxLoginClient.builder("pk_live_eu_x").baseUrl(server.baseUrl()).build();
+            fox.signUp("a@b.com", "pw", "TR", null, Map.of("username", "ayse", "plan", "pro"));
+            assertEquals(Map.of("username", "ayse", "plan", "pro"), body(server.calls().get(0)).get("profile"));
+
+            FoxLoginException e = assertThrows(FoxLoginException.class,
+                    () -> fox.signUp("b@b.com", "pw", "TR", null, Map.of("username", "taken")));
+            assertEquals(409, e.getStatus());
+            assertEquals("field_taken", e.getCode());
+            assertEquals("username", e.getDetails().get("field"));
+        }
+    }
 }

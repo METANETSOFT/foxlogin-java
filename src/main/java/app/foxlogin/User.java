@@ -17,5 +17,13 @@ public record User(
         String status,
         Map<String, String> labels,
         @JsonProperty("created_at") String createdAt,
-        @JsonProperty("last_sign_in_at") String lastSignInAt) {
+        @JsonProperty("last_sign_in_at") String lastSignInAt,
+        /** Values of the application's user fields (username, phone, custom fields…), or {@code null}. */
+        Map<String, Object> profile) {
+
+    /** A user without profile values (the shape before 0.4.0). */
+    public User(String id, String region, String email, boolean emailVerified, String name, String country,
+                String status, Map<String, String> labels, String createdAt, String lastSignInAt) {
+        this(id, region, email, emailVerified, name, country, status, labels, createdAt, lastSignInAt, null);
+    }
 }

@@ -2,6 +2,18 @@
 
 All notable changes to the Fox Login Java SDK are documented here.
 
+## 0.4.0 — 2026-12-03
+
+- Google sign-in: `FoxLoginClient.googleSignInUrl(redirectUri, state, country)`,
+  `exchangeGoogleCode(code)` (the `fox_code` on the redirect URI; returns a `SignInResult` like
+  `signIn`) and `completeGoogleSignUp(ticket, country)` for a new user whose country is needed.
+  Works the same with Fox Login's Google app and with an application's own Google app.
+- `getAppConfig()` returns an `AppConfig` with the application's sign-in methods, providers and
+  user fields; `signUp(email, password, country, name, profile)` sends the values of those
+  fields and `User.profile()` holds them. The 10-argument `User` constructor is kept.
+- New error codes `method_disabled`, `missing_field`, `invalid_field` and `field_taken` arrive
+  as `FoxLoginException`; `getDetails().get("field")` names the field.
+
 ## 0.3.1
 
 - `FoxLoginAdmin` accepts per-application secret keys (`sk_live_…`) as well as organization API

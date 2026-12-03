@@ -13,7 +13,7 @@ Maven:
 <dependency>
   <groupId>app.foxlogin</groupId>
   <artifactId>foxlogin</artifactId>
-  <version>0.3.1</version>
+  <version>0.4.0</version>
 </dependency>
 ```
 
@@ -75,6 +75,39 @@ pass it to `.storage(...)`.
 `getToken()` is safe to call from multiple threads concurrently: if a refresh is already in
 flight, every caller shares its result instead of racing another refresh (refresh tokens
 rotate, so two parallel refreshes would otherwise look like reuse and end the session).
+
+### Sign in with Google
+
+```java
+// Sign-in page: redirect the browser (the redirect URI must be listed under Redirect URLs).
+String state = UUID.randomUUID().toString();          // keep it in the user's session
+response.sendRedirect(fox.googleSignInUrl("https://your.app/auth/callback", state, null));
+
+// https://your.app/auth/callback — compare request.getParameter("state") first, then:
+if (request.getParameter("fox_code") != null) {
+    SignInResult r = fox.exchangeGoogleCode(request.getParameter("fox_code")); // SignedIn or MfaRequired
+} else if ("country_required".equals(request.getParameter("fox_status"))) {
+    SignInResult r = fox.completeGoogleSignUp(request.getParameter("fox_ticket"), "TR"); // ask the user
+} else if (request.getParameter("fox_error") != null) {
+    // e.g. "access_denied"
+}
+```
+
+Whether Google shows Fox Login's app or your own Google app is set in the dashboard; the code is
+the same in both cases.
+
+### Sign-up fields
+
+```java
+AppConfig app = fox.getAppConfig(); // sign-in methods, providers and user fields of the application
+// app.userFields().fields().get("username").mode() equals "required" -> show a required username input
+fox.signUp(email, password, "TR", name, Map.of("username", "ayse", "plan", "pro"));
+```
+
+A missing or invalid field throws `FoxLoginException` with code `missing_field` /
+`invalid_field` (400) or `field_taken` (409); `e.getDetails().get("field")` names the field. A
+sign-in method that is off answers `method_disabled` (403). `User.profile()` holds the field
+values.
 
 ## Quick start — server (token verification)
 

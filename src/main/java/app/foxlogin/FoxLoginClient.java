@@ -5,8 +5,10 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.net.URI;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
+import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
@@ -170,12 +172,88 @@ public final class FoxLoginClient {
 
     /** Always resolves to a verification-sent result, also when the address already has an account. */
     public SignUpResult signUp(String email, String password, String country, String name) {
+        return signUp(email, password, country, name, null);
+    }
+
+    /**
+     * Same as {@link #signUp(String, String, String, String)} with {@code profile}: the values of
+     * the application's user fields (see {@link #getAppConfig()}). {@code null} sends none.
+     */
+    public SignUpResult signUp(String email, String password, String country, String name, Map<String, Object> profile) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("email", email);
         body.put("password", password);
         body.put("country", country);
         body.put("name", name);
+        if (profile != null) {
+            body.put("profile", profile);
+        }
         return post("/v1/client/sign_up", body, SignUpResult.class);
+    }
+
+    /**
+     * The application's public configuration: name, region, which sign-in methods are on, the
+     * providers and the user fields the sign-up form should show (off / optional / required).
+     */
+    public AppConfig getAppConfig() {
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create(baseUrl + "/v1/client/app"))
+                .header("X-Fox-Publishable-Key", publishableKey)
+                .header("Accept", "application/json")
+                .GET()
+                .build();
+        return HttpSupport.send(httpClient, mapper, request, AppConfig.class);
+    }
+
+    /**
+     * The URL that starts Google sign-in; redirect the browser to it. {@code redirectUri} must be
+     * one of the application's redirect URLs. Fox Login picks the Google app itself (its own, or
+     * the application's own when set up in the dashboard), so the URL is the same in both modes.
+     *
+     * @param state   returned unchanged on the redirect URI; keep it in the user's session and
+     *                compare it on return ({@code null} to leave out)
+     * @param country ISO 3166-1 alpha-2 code used when Google sign-in creates a new user
+     *                ({@code null} to leave out)
+     */
+    public String googleSignInUrl(String redirectUri, String state, String country) {
+        StringBuilder url = new StringBuilder(baseUrl).append("/v1/oauth/google/start?publishable_key=")
+                .append(encode(publishableKey)).append("&redirect_uri=").append(encode(redirectUri));
+        if (state != null && !state.isEmpty()) {
+            url.append("&state=").append(encode(state));
+        }
+        if (country != null && !country.isEmpty()) {
+            url.append("&country=").append(encode(country));
+        }
+        return url.toString();
+    }
+
+    /** {@link #googleSignInUrl(String, String, String)} without state and country. */
+    public String googleSignInUrl(String redirectUri) {
+        return googleSignInUrl(redirectUri, null, null);
+    }
+
+    /**
+     * On the redirect URI: exchanges the {@code fox_code} query parameter for a session, with the
+     * same result as {@link #signIn}. When the return carries {@code fox_status=country_required}
+     * and {@code fox_ticket} instead, ask the user's country and call
+     * {@link #completeGoogleSignUp}; {@code fox_error} means the sign-in did not finish.
+     */
+    public SignInResult exchangeGoogleCode(String code) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("code", code);
+        return completeSignIn("/v1/client/oauth/token", body);
+    }
+
+    /** New Google user: creates the account in the chosen country and signs in. */
+    public SignInResult completeGoogleSignUp(String ticket, String country) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("ticket", ticket);
+        body.put("country", country);
+        return completeSignIn("/v1/client/oauth/complete", body);
+    }
+
+    private static String encode(String value) {
+        return URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20");
     }
 
     public SignInResult verifySignUp(String email, String code) {
