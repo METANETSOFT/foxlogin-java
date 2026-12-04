@@ -7,15 +7,27 @@ Jackson; no JWT library — EdDSA (Ed25519) verification is hand-rolled using th
 
 ## Install
 
-Maven:
+The SDK is not on Maven Central yet. Get it from [JitPack](https://jitpack.io/#METANETSOFT/foxlogin-java),
+which builds it from this repository's tags:
 
 ```xml
+<repositories>
+  <repository>
+    <id>jitpack.io</id>
+    <url>https://jitpack.io</url>
+  </repository>
+</repositories>
+
 <dependency>
-  <groupId>app.foxlogin</groupId>
-  <artifactId>foxlogin</artifactId>
-  <version>0.9.0</version>
+  <groupId>com.github.METANETSOFT</groupId>
+  <artifactId>foxlogin-java</artifactId>
+  <version>v0.9.0</version>
 </dependency>
 ```
+
+Gradle: `repositories { maven { url "https://jitpack.io" } }` and
+`implementation "com.github.METANETSOFT:foxlogin-java:v0.9.0"`. (Built locally with `mvn install`,
+the coordinates are `app.foxlogin:foxlogin:0.9.0`.)
 
 ## Quick start — client (end user)
 
