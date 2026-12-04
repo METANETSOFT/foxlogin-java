@@ -13,7 +13,7 @@ Maven:
 <dependency>
   <groupId>app.foxlogin</groupId>
   <artifactId>foxlogin</artifactId>
-  <version>0.6.0</version>
+  <version>0.9.0</version>
 </dependency>
 ```
 
@@ -52,8 +52,9 @@ fox.signOut();
 ```
 
 `signIn`, `verifySignUp`, `signInWithCode` and `confirmPasswordReset` all return this
-`SignInResult`: `SignedIn` when no second factor is configured, or `MfaRequired` when the user has
-TOTP on — nothing is stored until `verifyMfa` succeeds.
+`SignInResult`: `SignedIn` when no second factor is configured, `MfaRequired` when the user has
+TOTP on — nothing is stored until `verifyMfa` succeeds — or `MfaSetupRequired` when the
+application requires 2FA and the user has none yet (see "Two-factor authentication").
 
 ### Passwordless sign-in and password reset
 
@@ -109,19 +110,64 @@ or phone before sending anything.
 String state = UUID.randomUUID().toString();          // keep it in the user's session
 response.sendRedirect(fox.googleSignInUrl("https://your.app/auth/callback", state, null));
 
-// https://your.app/auth/callback — compare request.getParameter("state") first, then:
-if (request.getParameter("fox_code") != null) {
-    SignInResult r = fox.exchangeGoogleCode(request.getParameter("fox_code"),
-            request.getParameter("fox_region")); // SignedIn or MfaRequired, at the user's region
-} else if ("country_required".equals(request.getParameter("fox_status"))) {
-    SignInResult r = fox.completeGoogleSignUp(request.getParameter("fox_ticket"), "TR"); // ask the user
-} else if (request.getParameter("fox_error") != null) {
-    // e.g. "access_denied"
+// https://your.app/auth/callback — pass the full URL and the state you kept:
+GoogleRedirectResult r = fox.handleRedirect(fullRequestUrl, state); // null: not a Fox Login return
+if (r instanceof GoogleRedirectResult.Completed c) {
+    SignInResult result = c.result(); // SignedIn, MfaRequired or MfaSetupRequired
+} else if (r instanceof GoogleRedirectResult.CountryRequired cr) {
+    fox.completeGoogleSignUp(cr.ticket(), "TR"); // ask the user first
+} else if (r instanceof GoogleRedirectResult.ProfileRequired pr) {
+    // The application requires fields Google doesn't give (pr.fields(), e.g. ["username"]).
+    // Ask for them (and the country when pr.country() is null); fix errors and send again.
+    fox.completeGoogleSignUp(pr.ticket(), pr.country() != null ? null : "TR", Map.of("username", "ada"));
 }
+// fox_error (e.g. "access_denied") throws FoxLoginException with that code; a different state
+// throws "invalid_state".
 ```
+
+`exchangeGoogleCode(foxCode, foxRegion)` still works if you read the query parameters yourself.
 
 Whether Google shows Fox Login's app or your own Google app is set in the dashboard; the code is
 the same in both cases.
+
+### Sign in with an SMS code
+
+```java
+// Dashboard › Login settings › SMS. Users need a phone number in their profile.
+fox.sendSmsCode("+905321234567");          // always {"status": "code_sent"}
+SignInResult r = fox.signInWithSms("+905321234567", code);
+```
+
+The SDK finds the region of the user with that number and sends both calls there. A number
+without the country code throws `invalid_field` (status 0) before anything is sent.
+
+### Only some countries (IP check)
+
+```java
+// Dashboard › Login settings › General: "Only listed countries" + IP check (sign-up, sign-in).
+IpCheck ip = fox.checkIp(); // IpCheck[country=US, signUpAllowed=false, signInAllowed=true, ipCheck=true]
+if (!ip.signUpAllowed()) showMessage("Sign-up is not available in your country.");
+// The server refuses anyway with FoxLoginException code "ip_country_not_allowed" (403).
+```
+
+### Two-factor authentication
+
+```java
+// The signed-in user turns 2FA on in their settings:
+TotpSetup setup = fox.setupTotp();                      // show setup.otpauthUrl() as a QR code
+List<String> codes = fox.enableTotp(code).recoveryCodes(); // first code from the app; show the codes once
+fox.disableTotp(code);
+
+// Application policy "required" (dashboard › Login settings › 2FA): a user without 2FA
+// sets it up during sign-in, before getting a session.
+SignInResult r = fox.signIn(email, password);
+if (r instanceof SignInResult.MfaSetupRequired m) {
+    TotpSetup s = fox.setupTotp(m.mfaToken());
+    TotpEnabled done = fox.enableTotp(code, m.mfaToken()); // signed in; done.user() is the user
+}
+```
+
+`recoveryCodes()` is empty when the application turned recovery codes off.
 
 ### Sign-up fields
 

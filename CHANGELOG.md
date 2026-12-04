@@ -2,6 +2,26 @@
 
 All notable changes to the Fox Login Java SDK are documented here.
 
+## 0.9.0 — 2026-12-04
+
+Covers the JS SDK's 0.7.0, 0.8.0 and 0.9.0 (this SDK skipped 0.7.0 and 0.8.0).
+
+- Two-factor: `setupTotp()`, `enableTotp(code)`, `disableTotp(code)` for the signed-in user.
+  Sign-in can return `SignInResult.MfaSetupRequired` (application policy "required");
+  `setupTotp(mfaToken)` and `enableTotp(code, mfaToken)` then finish the sign-in and store the
+  session. `TotpEnabled.recoveryCodes()` is empty when the application turned them off.
+  `SignInResult` is sealed: exhaustive `switch`es need the new case.
+- Google: `handleRedirect(url, state)` reads the redirect URI and returns a
+  `GoogleRedirectResult` (`Completed`, `CountryRequired`, or `ProfileRequired` with `fields` and
+  `country` when the application requires fields Google does not give).
+  `completeGoogleSignUp(ticket, country, profile)` sends them; `country` may be `null` when the
+  redirect carried one; a malformed phone throws `invalid_field` before sending.
+- `checkIp()`: the visitor's IP country and whether the application allows sign-up and sign-in
+  from there (`IpCheck`). The server refuses with `ip_country_not_allowed` (403).
+- `sendSmsCode(phone)` and `signInWithSms(phone, code)`: passwordless sign-in with an SMS code,
+  sent to the region of the user with that phone number. A non-international number throws
+  `invalid_field` before sending.
+
 ## 0.6.0 — 2026-12-04
 
 This SDK skipped 0.5.0; its profile calls ship here.

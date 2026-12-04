@@ -11,6 +11,7 @@ import java.net.http.HttpRequest;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -219,6 +220,37 @@ public final class FoxLoginClient {
         Located located;
         try {
             located = post("/v1/client/locate", Map.of("email", email), Located.class);
+        } catch (FoxLoginException e) {
+            if ("rate_limited".equals(e.getCode()) || "invalid_publishable_key".equals(e.getCode())) {
+                throw e;
+            }
+            return baseUrl;
+        } catch (RuntimeException e) {
+            return baseUrl;
+        }
+        if (located == null || located.region() == null || located.host() == null) {
+            return baseUrl;
+        }
+        String override = hostOverrides.get(located.region().toUpperCase(Locale.ROOT));
+        String host = override != null ? override : stripSlash(located.host());
+        emailHosts.put(k, host);
+        return host;
+    }
+
+    /**
+     * The region host of the user with this phone number (SMS sign-in); asks Fox Login once per
+     * number and caches it. Falls back to the entry host like {@link #hostForEmail(String)}.
+     */
+    private String hostForPhone(String phone) {
+        String normalized = Validators.normalizePhone(phone);
+        String k = "phone:" + (normalized != null ? normalized : phone.strip());
+        String known = emailHosts.get(k);
+        if (known != null) {
+            return known;
+        }
+        Located located;
+        try {
+            located = post("/v1/client/locate", Map.of("phone", phone), Located.class);
         } catch (FoxLoginException e) {
             if ("rate_limited".equals(e.getCode()) || "invalid_publishable_key".equals(e.getCode())) {
                 throw e;
@@ -451,6 +483,22 @@ public final class FoxLoginClient {
     }
 
     /**
+     * The visitor's IP country and whether the application lets them sign up / sign in from
+     * there (dashboard: Login settings › General › only listed countries + IP check). Use it to
+     * explain before the form; the server enforces it anyway ({@code ip_country_not_allowed},
+     * 403). {@code country} is {@code null} when unknown.
+     */
+    public IpCheck checkIp() {
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create(baseUrl + "/v1/client/ip"))
+                .header("X-Fox-Publishable-Key", publishableKey)
+                .header("Accept", "application/json")
+                .GET()
+                .build();
+        return HttpSupport.send(httpClient, mapper, request, IpCheck.class);
+    }
+
+    /**
      * Is this username or phone number valid and still free in the application (all regions)?
      * Use it while the user types in a sign-up or profile form. Email addresses can't be checked
      * (that would reveal which addresses have accounts): the server answers {@code invalid_field}.
@@ -521,10 +569,103 @@ public final class FoxLoginClient {
 
     /** New Google user: creates the account in the chosen country and signs in. */
     public SignInResult completeGoogleSignUp(String ticket, String country) {
+        return completeGoogleSignUp(ticket, country, null);
+    }
+
+    /**
+     * New Google user: creates the account and signs in. {@code country} is needed unless the
+     * redirect carried one ({@code null} leaves it out); {@code profile} holds the required fields
+     * from {@link GoogleRedirectResult.ProfileRequired} (and optional ones; {@code null} sends
+     * none). A non-empty {@code phone} value that is not an international number throws
+     * {@code invalid_field} (status 0) before anything is sent. Field errors
+     * ({@code missing_field}, {@code invalid_field}, {@code field_taken}) can be fixed and sent
+     * again with the same ticket.
+     */
+    public SignInResult completeGoogleSignUp(String ticket, String country, Map<String, Object> profile) {
+        Object phone = profile != null ? profile.get("phone") : null;
+        if (phone instanceof String p && !p.isBlank() && Validators.normalizePhone(p) == null) {
+            throw new FoxLoginException(0, "invalid_field", "phone: an international number such as +905321234567.",
+                    false, null, null, Map.of("field", "phone"));
+        }
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("ticket", ticket);
-        body.put("country", country);
+        if (country != null) {
+            body.put("country", country);
+        }
+        if (profile != null) {
+            body.put("profile", profile);
+        }
         return completeSignIn("/v1/client/oauth/complete", body, baseUrl);
+    }
+
+    /** {@link #handleRedirect(String, String)} without a state check. */
+    public GoogleRedirectResult handleRedirect(String url) {
+        return handleRedirect(url, null);
+    }
+
+    /**
+     * Call with the full URL Google sign-in returned to. Returns {@code null} when the URL is not
+     * a Fox Login return; otherwise exchanges {@code fox_code} at the user's region
+     * ({@link GoogleRedirectResult.Completed}), or, for a new user, asks first:
+     * {@link GoogleRedirectResult.CountryRequired} or {@link GoogleRedirectResult.ProfileRequired}
+     * (the application's required fields, plus the country when it is {@code null}); then call
+     * {@link #completeGoogleSignUp(String, String, Map)}. Throws {@code FoxLoginException} with
+     * the code from {@code fox_error} when the sign-in did not finish.
+     *
+     * @param expectedState the {@code state} passed to {@link #googleSignInUrl(String, String, String)}
+     *                      (kept in the user's session); a different {@code state} throws
+     *                      {@code invalid_state}. {@code null} skips the check.
+     */
+    public GoogleRedirectResult handleRedirect(String url, String expectedState) {
+        Map<String, String> q = queryParams(url);
+        if (!q.containsKey("fox_code") && !q.containsKey("fox_status") && !q.containsKey("fox_error")) {
+            return null;
+        }
+        if (expectedState != null && !expectedState.isEmpty() && !expectedState.equals(q.get("state"))) {
+            throw new FoxLoginException(400, "invalid_state", "The sign-in did not start in this browser. Start again.",
+                    false, null, null, null);
+        }
+        String err = q.get("fox_error");
+        if (err != null && !err.isEmpty()) {
+            throw new FoxLoginException(400, err, "Google sign-in did not finish (" + err + ").",
+                    !"access_denied".equals(err), null, null, null);
+        }
+        String status = q.get("fox_status");
+        String ticket = q.getOrDefault("fox_ticket", "");
+        if ("country_required".equals(status)) {
+            return new GoogleRedirectResult.CountryRequired(ticket);
+        }
+        if ("profile_required".equals(status)) {
+            List<String> fields = new java.util.ArrayList<>();
+            for (String f : q.getOrDefault("fox_fields", "").split(",")) {
+                if (!f.isEmpty()) {
+                    fields.add(f);
+                }
+            }
+            String country = q.get("fox_country");
+            return new GoogleRedirectResult.ProfileRequired(ticket, fields, country);
+        }
+        // The code was issued by the user's region (`fox_region`), which may not be the entry one.
+        return new GoogleRedirectResult.Completed(exchangeGoogleCode(q.get("fox_code"), q.get("fox_region")));
+    }
+
+    /** Query parameters of a URL (first value of each name, decoded). */
+    private static Map<String, String> queryParams(String url) {
+        Map<String, String> out = new LinkedHashMap<>();
+        String query = URI.create(url).getRawQuery();
+        if (query == null || query.isEmpty()) {
+            return out;
+        }
+        for (String part : query.split("&")) {
+            if (part.isEmpty()) {
+                continue;
+            }
+            int eq = part.indexOf('=');
+            String name = java.net.URLDecoder.decode(eq < 0 ? part : part.substring(0, eq), StandardCharsets.UTF_8);
+            String value = eq < 0 ? "" : java.net.URLDecoder.decode(part.substring(eq + 1), StandardCharsets.UTF_8);
+            out.putIfAbsent(name, value);
+        }
+        return out;
     }
 
     private static String encode(String value) {
@@ -585,6 +726,114 @@ public final class FoxLoginClient {
     }
 
     /**
+     * Starts two-factor setup for the signed-in user: returns the secret and an
+     * {@code otpauth://} URL to show as a QR code. Not active until {@link #enableTotp(String)}.
+     * Throws {@code signed_out} (401) when signed out.
+     */
+    public TotpSetup setupTotp() {
+        return setupTotp(null);
+    }
+
+    /**
+     * {@link #setupTotp()} during a sign-in that returned {@link SignInResult.MfaSetupRequired}
+     * (application policy "required"): pass its {@code mfaToken}. {@code null} uses the session.
+     */
+    public TotpSetup setupTotp(String mfaToken) {
+        return mfaCall("/v1/client/mfa/totp/setup", new LinkedHashMap<>(), mfaToken, TotpSetup.class);
+    }
+
+    /**
+     * Turns 2FA on for the signed-in user with the first code from the authenticator app. Returns
+     * the one-time recovery codes (empty when the application turned them off) — show them once.
+     */
+    public TotpEnabled enableTotp(String code) {
+        return enableTotp(code, null);
+    }
+
+    /**
+     * {@link #enableTotp(String)} with the {@code mfaToken} of {@link SignInResult.MfaSetupRequired}:
+     * the waiting sign-in finishes too, the session is stored and {@link TotpEnabled#user()} is the
+     * signed-in user. {@code null} uses the session.
+     */
+    public TotpEnabled enableTotp(String code, String mfaToken) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("code", code);
+        TotpEnableResponse r = mfaCall("/v1/client/mfa/totp/enable", body, mfaToken, TotpEnableResponse.class);
+        if (r == null) {
+            return new TotpEnabled(List.of(), null);
+        }
+        User user = null;
+        if (mfaToken != null && r.user() != null && r.accessToken() != null) {
+            String host = mfaHosts.getOrDefault(mfaToken, baseUrl);
+            mfaHosts.remove(mfaToken);
+            TokenPair tokenPair = new TokenPair(r.sessionId(), r.accessToken(), r.refreshToken(), r.tokenType(), r.expiresIn());
+            saveSession(r.user(), tokenPair, host);
+            user = r.user();
+        }
+        return new TotpEnabled(r.recoveryCodes(), user);
+    }
+
+    /** Turns 2FA off for the signed-in user; needs a current code (or a recovery code). */
+    public void disableTotp(String code) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("code", code);
+        mfaCall("/v1/client/mfa/totp/disable", body, null, Void.class);
+    }
+
+    /** A 2FA call with the access token, or (during a sign-in) with the setup {@code mfaToken}. */
+    private <T> T mfaCall(String path, Map<String, Object> body, String mfaToken, Class<T> type) {
+        if (mfaToken != null) {
+            body.put("mfa_token", mfaToken);
+            return post(path, body, type, mfaHosts.getOrDefault(mfaToken, baseUrl));
+        }
+        String token = getToken();
+        if (token == null) {
+            throw new FoxLoginException(401, "signed_out", "Sign in first.");
+        }
+        try {
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create(sessionHost(session) + path))
+                    .header("X-Fox-Publishable-Key", publishableKey)
+                    .header("Authorization", "Bearer " + token)
+                    .header("Accept", "application/json")
+                    .header("Content-Type", "application/json")
+                    .method("POST", HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body)))
+                    .build();
+            return HttpSupport.send(httpClient, mapper, request, type);
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    /**
+     * SMS sign-in, step 1: sends a 6-digit code to the user with this phone number (international
+     * format, e.g. {@code "+905321234567"}), at that user's region. Always returns
+     * {@code {"status": "code_sent"}}, also when no account has the number. Needs SMS sign-in
+     * turned on for the application. A number that is not international throws
+     * {@code invalid_field} (status 0, {@code details.field = "phone"}) before anything is sent.
+     */
+    public CodeSentResult sendSmsCode(String phone) {
+        String normalized = phone != null ? Validators.normalizePhone(phone) : null;
+        if (normalized == null) {
+            throw new FoxLoginException(0, "invalid_field", "phone: an international number such as +905321234567.",
+                    false, null, null, Map.of("field", "phone"));
+        }
+        CodeSentResult r = post("/v1/client/sign_in/sms", Map.of("phone", normalized), CodeSentResult.class,
+                hostForPhone(normalized));
+        return r != null ? r : new CodeSentResult("code_sent");
+    }
+
+    /** SMS sign-in, step 2: the code from the SMS signs the user in (or asks for 2FA). */
+    public SignInResult signInWithSms(String phone, String code) {
+        String normalized = Validators.normalizePhone(phone);
+        String p = normalized != null ? normalized : phone;
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("phone", p);
+        body.put("code", code);
+        return completeSignIn("/v1/client/sign_in/sms/verify", body, hostForPhone(p));
+    }
+
+    /**
      * Posts a sign-in-shaped request and interprets the response: either a {@link Session}
      * (stored, {@link SignInResult.SignedIn} returned) or {@code {"status":"mfa_required",
      * "mfa_token"}} (nothing stored, {@link SignInResult.MfaRequired} returned).
@@ -594,6 +843,10 @@ public final class FoxLoginClient {
         if ("mfa_required".equals(r.status())) {
             mfaHosts.put(r.mfaToken(), host);
             return new SignInResult.MfaRequired(r.mfaToken());
+        }
+        if ("mfa_setup_required".equals(r.status())) {
+            mfaHosts.put(r.mfaToken(), host);
+            return new SignInResult.MfaSetupRequired(r.mfaToken());
         }
         TokenPair tokenPair = new TokenPair(r.sessionId(), r.accessToken(), r.refreshToken(), r.tokenType(), r.expiresIn());
         // The session belongs to the user's region (a Google sign-up may be created elsewhere).
@@ -720,6 +973,18 @@ public final class FoxLoginClient {
     /** {@code POST /v1/client/locate}: the region (and its host) where an address signs in. */
     @JsonIgnoreProperties(ignoreUnknown = true)
     record Located(String region, String host) {
+    }
+
+    /** {@code POST /v1/client/mfa/totp/enable}: recovery codes, plus a session when finishing a sign-in. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    record TotpEnableResponse(
+            @JsonProperty("recovery_codes") List<String> recoveryCodes,
+            User user,
+            @JsonProperty("session_id") String sessionId,
+            @JsonProperty("access_token") String accessToken,
+            @JsonProperty("refresh_token") String refreshToken,
+            @JsonProperty("token_type") String tokenType,
+            @JsonProperty("expires_in") long expiresIn) {
     }
 
     /** Either a full {@link Session} or {@code {"status":"mfa_required","mfa_token"}}. */

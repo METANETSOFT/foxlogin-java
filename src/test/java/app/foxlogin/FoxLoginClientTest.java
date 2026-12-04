@@ -442,4 +442,148 @@ class FoxLoginClientTest {
         assertFalse(Validators.isValidUsername("ec"));
         assertFalse(Validators.isValidUsername("a@b"));
     }
+
+    private static String header(TestHttpServer.RecordedCall call, String name) {
+        List<String> v = call.headers().get(name);
+        return v == null || v.isEmpty() ? null : v.get(0);
+    }
+
+    @Test
+    void twoFactorRequiredByApplicationSetupAndEnableWithMfaTokenFinishSignIn() throws IOException {
+        Map<String, Object> enabled = new LinkedHashMap<>(sessionMap("at9", "rt9", 600));
+        enabled.put("recovery_codes", List.of());
+        try (TestHttpServer server = new TestHttpServer(Map.of(
+                "/v1/client/sign_in", call -> TestHttpServer.Response.json(200,
+                        "{\"status\":\"mfa_setup_required\",\"mfa_token\":\"mfa_s1\"}"),
+                "/v1/client/mfa/totp/setup", call -> TestHttpServer.Response.json(
+                        "mfa_s1".equals(body(call).get("mfa_token")) ? 200 : 401,
+                        "{\"secret\":\"ABC\",\"otpauth_url\":\"otpauth://totp/x\"}"),
+                "/v1/client/mfa/totp/enable", call -> {
+                    Map<?, ?> b = body(call);
+                    boolean ok = "mfa_s1".equals(b.get("mfa_token")) && "123456".equals(b.get("code"));
+                    return TestHttpServer.Response.json(200, ok ? json(enabled) : "{}");
+                },
+                "/v1/client/mfa/totp/disable", call -> new TestHttpServer.Response(204, "", Map.of())))) {
+            FoxLoginClient fox = FoxLoginClient.builder("pk_live_eu_x").baseUrl(server.baseUrl()).build();
+
+            SignInResult r = fox.signIn("a@b.com", "pw");
+            assertEquals(new SignInResult.MfaSetupRequired("mfa_s1"), r);
+            assertTrue(fox.getState() instanceof AuthState.SignedOut);
+
+            assertEquals(new TotpSetup("ABC", "otpauth://totp/x"), fox.setupTotp("mfa_s1"));
+            TotpEnabled done = fox.enableTotp("123456", "mfa_s1");
+            assertEquals(List.of(), done.recoveryCodes());
+            assertEquals("usr_eu_1", done.user().id());
+            assertEquals("at9", fox.getToken());
+
+            // Signed in: the same calls use the access token.
+            fox.disableTotp("654321");
+            TestHttpServer.RecordedCall disable = server.calls().stream()
+                    .filter(c -> c.path().equals("/v1/client/mfa/totp/disable")).findFirst().orElseThrow();
+            assertEquals("Bearer at9", header(disable, "Authorization"));
+            assertEquals(Map.of("code", "654321"), body(disable));
+        }
+    }
+
+    @Test
+    void totpCallsNeedASessionWithoutMfaToken() {
+        FoxLoginClient fox = FoxLoginClient.builder("pk_live_eu_x").baseUrl("http://127.0.0.1:1").build();
+        FoxLoginException e = assertThrows(FoxLoginException.class, fox::setupTotp);
+        assertEquals("signed_out", e.getCode());
+        assertEquals(401, e.getStatus());
+    }
+
+    @Test
+    void googleProfileRequiredCarriesFieldsAndCompleteGoogleSignUpSendsThem() throws IOException {
+        Map<String, Object> done = new LinkedHashMap<>(sessionMap("at5", "rt5", 600));
+        Map<String, Object> u = new LinkedHashMap<>(userMap());
+        u.put("profile", Map.of("username", "ada"));
+        done.put("user", u);
+        try (TestHttpServer server = new TestHttpServer(Map.of(
+                "/v1/client/oauth/complete", call -> {
+                    Object profile = body(call).get("profile");
+                    boolean ok = profile instanceof Map<?, ?> m && "ada".equals(m.get("username"));
+                    return TestHttpServer.Response.json(200, ok ? json(done) : "{}");
+                }))) {
+            FoxLoginClient fox = FoxLoginClient.builder("pk_live_eu_x").baseUrl(server.baseUrl()).build();
+
+            GoogleRedirectResult r = fox.handleRedirect(
+                    "https://a.example/cb?fox_status=profile_required&fox_ticket=fxc_2&fox_fields=username,phone&fox_country=DE");
+            assertEquals(new GoogleRedirectResult.ProfileRequired("fxc_2", List.of("username", "phone"), "DE"), r);
+
+            FoxLoginException bad = assertThrows(FoxLoginException.class,
+                    () -> fox.completeGoogleSignUp("fxc_2", null, Map.of("username", "ada", "phone", "0532")));
+            assertEquals("invalid_field", bad.getCode());
+            assertEquals(0, server.calls().size(), "nothing sent");
+
+            SignInResult s = fox.completeGoogleSignUp("fxc_2", null, Map.of("username", "ada", "phone", "+905321112233"));
+            assertEquals("ada", ((SignInResult.SignedIn) s).user().profile().get("username"));
+            Map<?, ?> sent = body(server.calls().get(0));
+            assertEquals("fxc_2", sent.get("ticket"));
+            assertFalse(sent.containsKey("country"), "country is optional");
+        }
+    }
+
+    @Test
+    void handleRedirectCountryRequiredErrorsStateAndForeignUrls() {
+        FoxLoginClient fox = FoxLoginClient.builder("pk_live_eu_x").baseUrl("http://127.0.0.1:1").build();
+        assertNull(fox.handleRedirect("https://a.example/cb?x=1"));
+        assertEquals(new GoogleRedirectResult.CountryRequired("fxc_1"),
+                fox.handleRedirect("https://a.example/cb?fox_status=country_required&fox_ticket=fxc_1"));
+        GoogleRedirectResult noCountry = fox.handleRedirect(
+                "https://a.example/cb?fox_status=profile_required&fox_ticket=t&fox_fields=");
+        assertEquals(new GoogleRedirectResult.ProfileRequired("t", List.of(), null), noCountry);
+        FoxLoginException denied = assertThrows(FoxLoginException.class,
+                () -> fox.handleRedirect("https://a.example/cb?fox_error=access_denied"));
+        assertEquals("access_denied", denied.getCode());
+        assertFalse(denied.isRetryable());
+        FoxLoginException state = assertThrows(FoxLoginException.class,
+                () -> fox.handleRedirect("https://a.example/cb?fox_status=country_required&fox_ticket=t&state=a", "b"));
+        assertEquals("invalid_state", state.getCode());
+    }
+
+    @Test
+    void checkIpReadsTheIpCountryDecision() throws IOException {
+        try (TestHttpServer server = new TestHttpServer(Map.of(
+                "/v1/client/ip", call -> TestHttpServer.Response.json(200,
+                        "{\"country\":\"US\",\"sign_up_allowed\":false,\"sign_in_allowed\":true,\"ip_check\":true}")))) {
+            FoxLoginClient fox = FoxLoginClient.builder("pk_live_eu_x").baseUrl(server.baseUrl()).build();
+            assertEquals(new IpCheck("US", false, true, true), fox.checkIp());
+            assertEquals("GET", server.calls().get(0).method());
+            assertEquals("pk_live_eu_x", header(server.calls().get(0), "X-Fox-Publishable-Key"));
+        }
+    }
+
+    @Test
+    void smsSignInLocatesByPhoneSendsAndVerifies() throws IOException {
+        Map<String, Object> trSession = new LinkedHashMap<>(sessionMap("at3", "rt3", 600));
+        Map<String, Object> trUser = new LinkedHashMap<>(userMap());
+        trUser.put("region", "TR");
+        trSession.put("user", trUser);
+        try (TestHttpServer tr = new TestHttpServer(Map.of(
+                "/v1/client/sign_in/sms", call -> TestHttpServer.Response.json(202, "{\"status\":\"code_sent\"}"),
+                "/v1/client/sign_in/sms/verify", call -> TestHttpServer.Response.json(200,
+                        "123456".equals(body(call).get("code")) ? json(trSession) : "{}")));
+             TestHttpServer eu = new TestHttpServer(Map.of(
+                "/v1/client/locate", call -> TestHttpServer.Response.json(200,
+                        "+905321234567".equals(body(call).get("phone"))
+                                ? "{\"region\":\"TR\",\"host\":\"https://tr.auth.foxlogin.app\"}" : "{}")))) {
+            FoxLoginClient fox = FoxLoginClient.builder("pk_live_eu_x").baseUrl(eu.baseUrl())
+                    .regionHosts(Map.of("TR", tr.baseUrl())).build();
+
+            FoxLoginException bad = assertThrows(FoxLoginException.class, () -> fox.sendSmsCode("0532"));
+            assertEquals("invalid_field", bad.getCode());
+            assertEquals("phone", bad.getDetails().get("field"));
+            assertEquals(0, eu.calls().size() + tr.calls().size(), "nothing sent");
+
+            assertEquals("code_sent", fox.sendSmsCode("+90 532 123 45 67").status());
+            assertEquals(1, tr.countCallsTo("/v1/client/sign_in/sms"));
+            assertEquals(Map.of("phone", "+905321234567"), body(tr.calls().get(0)));
+
+            SignInResult r = fox.signInWithSms("+905321234567", "123456");
+            assertTrue(r instanceof SignInResult.SignedIn);
+            assertEquals("at3", fox.getToken());
+            assertEquals(1, eu.countCallsTo("/v1/client/locate"), "located once, then cached");
+        }
+    }
 }
