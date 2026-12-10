@@ -2,6 +2,56 @@
 
 All notable changes to the Fox Login Java SDK are documented here.
 
+## 0.10.0-beta.1 — 2026-12-10
+
+Pre-release. Covers the SDK contract 0.10.
+
+Token verification:
+
+- ML-DSA-44 (FIPS 204, RFC 9964 `AKP` keys) next to EdDSA, verified with BouncyCastle
+  (`bcprov-jdk18on`, new dependency). The key is picked by `kid` and the token's `alg` must be
+  that key's algorithm; tokens without `kid`, with `crit`/`b64`, with an empty `sub` or not yet
+  valid (`nbf`, 60 s leeway) are refused.
+- `VerifyOptions.algorithm(...)` pins the application's algorithm (`Application.tokenAlg()`):
+  a token signed with the other one is refused. Anything but `EdDSA`/`ML-DSA-44` throws
+  `invalid_option`.
+- `VerifyOptions.verificationKeys(...)`, `TokenVerifier.parseJwksKeys(json)` and
+  `VerificationKey` for keys of both algorithms; `keys(...)` (Ed25519 `PublicKey`s) still works.
+- An unknown `kid` fetches the JWKS again at most every 30 seconds (was: on every miss). A JWKS
+  that cannot be fetched throws `jwks_fetch_failed` (was `invalid_token`). `clearCache()`.
+- `SessionClaims` gains `amr`, `authTime`, `mfa`, `mfaTime`, `email`, `emailVerified`; the
+  8-argument constructor stays. `TokenVerifier.requireFreshAuth(claims, FreshAuthOptions)`
+  throws `step_up_required` (403, `details.factor` `password` or `mfa`).
+
+Client:
+
+- Sign-up in steps: `startSignUp`, `checkSignUpCode`, `completeSignUp`.
+- Password reset by link: `startPasswordReset(email, redirectUrl)`, `checkPasswordResetLink`,
+  `confirmPasswordResetLink` (sent to the region the `prt_` token names).
+- `stepUp(password, code)`: a fresh access token; the refresh token stays.
+- Invitations: `lookupInvitation`, `acceptInvitation` (region of the `fit_` token, one
+  `wrong_region` answer followed).
+- `oauthSignInUrl(provider, ...)` for Google, Microsoft, GitHub and Apple (else
+  `invalid_provider`). Magic links: `sendMagicLink`, `signInWithMagicLink`, and
+  `handleRedirect` signs in on `fox_magic` without a state check. `fox_error` now reads "The
+  sign-in did not finish (…)"; `email_not_verified` is not retryable either.
+- SMS as a second factor: `sendMfaSmsCode`, `verifyMfa(mfaToken, code, factor)`, `setupSmsMfa`,
+  `enableSmsMfa`, `sendSmsMfaCode`, `removeSmsMfa`. `SignInResult.MfaRequired` and
+  `MfaSetupRequired` gain `factors()` (the one-argument constructors stay).
+- Passkeys: registration, list, rename, delete, sign-in and passkey as a second factor.
+- Hosted pages: `createPkce()`, `hostedSignInUrl`, `exchangeHostedCode`,
+  `handleHostedRedirect` (state compared in constant time), `hostedSignOutUrl`. The stored
+  session keeps its session id.
+- `AppConfig` gains `signUp()`, `passwordReset()`, `passkeys()`, `signIn().magicLink()` and the
+  Microsoft, GitHub and Apple providers (the older constructors stay).
+
+Management API:
+
+- `users().batch`, `users().listPasskeys`, `users().deletePasskey`.
+- `invitations()`: `create`, `bulk`, `list`, `get`, `revoke`, `resend` (`InvitationOptions`).
+- `providers()`: `list`, `get`, `update` (`ProviderUpdate`; secrets are write-only).
+- `Application.tokenAlg()`.
+
 ## 0.9.0 — 2026-12-04
 
 Covers the JS SDK's 0.7.0, 0.8.0 and 0.9.0 (this SDK skipped 0.7.0 and 0.8.0).

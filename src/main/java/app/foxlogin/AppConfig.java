@@ -21,12 +21,42 @@ public record AppConfig(
         @JsonProperty("user_fields") UserFields userFields,
         @JsonProperty("country_restriction") CountryRestriction countryRestriction,
         /** Users live in their country's region: hosts per region and the country -> region map (may be {@code null}). */
-        Regions regions) {
+        Regions regions,
+        /** How people join; {@code null} from older servers. */
+        @JsonProperty("sign_up") SignUpSettings signUp,
+        /** How a password reset works; {@code null} from older servers. */
+        @JsonProperty("password_reset") PasswordResetSettings passwordReset,
+        /** Whether passkeys are on; {@code null} from older servers. */
+        PasskeySettings passkeys) {
 
     /** An application configuration without {@link Regions} (the shape before 0.6.0). */
     public AppConfig(String id, String name, String region, SignIn signIn, Providers providers,
                      UserFields userFields, CountryRestriction countryRestriction) {
         this(id, name, region, signIn, providers, userFields, countryRestriction, null);
+    }
+
+    /** An application configuration without the 0.10.0 settings. */
+    public AppConfig(String id, String name, String region, SignIn signIn, Providers providers,
+                     UserFields userFields, CountryRestriction countryRestriction, Regions regions) {
+        this(id, name, region, signIn, providers, userFields, countryRestriction, regions, null, null, null);
+    }
+
+    /**
+     * {@code mode}: {@code public}, or {@code invitation_only} (hide the sign-up form; people join
+     * with {@link FoxLoginClient#acceptInvitation}).
+     */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record SignUpSettings(String mode) {
+    }
+
+    /** {@code method}: {@code code}, or {@code link} (the email links to your page with a {@code prt_} token). */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record PasswordResetSettings(String method) {
+    }
+
+    /** Whether passkeys are on, and the WebAuthn relying party id. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record PasskeySettings(boolean enabled, @JsonProperty("rp_id") String rpId) {
     }
 
     /**
@@ -43,12 +73,23 @@ public record AppConfig(
 
     /** Which sign-in methods are on. */
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public record SignIn(boolean password, @JsonProperty("email_code") boolean emailCode) {
+    public record SignIn(boolean password, @JsonProperty("email_code") boolean emailCode,
+                         @JsonProperty("magic_link") boolean magicLink) {
+
+        /** Without magic links (the shape before 0.10.0). */
+        public SignIn(boolean password, boolean emailCode) {
+            this(password, emailCode, false);
+        }
     }
 
-    /** {@code {"google": {"enabled": true}}} */
+    /** {@code {"google": {"enabled": true}, "microsoft": ..., "github": ..., "apple": ...}}; a missing provider is {@code null}. */
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public record Providers(Provider google) {
+    public record Providers(Provider google, Provider microsoft, Provider github, Provider apple) {
+
+        /** Google only (the shape before 0.10.0). */
+        public Providers(Provider google) {
+            this(google, null, null, null);
+        }
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)

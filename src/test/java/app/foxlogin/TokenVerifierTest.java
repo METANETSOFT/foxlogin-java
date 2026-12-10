@@ -151,7 +151,9 @@ class TokenVerifierTest {
             assertEquals(1, requestCount.get());
 
             // kid-v2 isn't in the cached set yet -> triggers exactly one refetch, which now
-            // includes it.
+            // includes it. Since 0.10.0 an unknown kid refetches at most every 30 seconds, so the
+            // cached set is made 31 seconds old first.
+            verifier.ageCache(jwksUrl, 31_000);
             String tokenV2 = sign(keyPairV2.getPrivate(), Map.of("alg", "EdDSA", "kid", kidV2),
                     claims("app_1", "https://api.foxlogin.app", now));
             SessionClaims c2 = verifier.verify(tokenV2, opts);

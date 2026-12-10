@@ -1,7 +1,10 @@
 package app.foxlogin;
 
-import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.bouncycastle.crypto.params.MLDSAParameters;
+import org.bouncycastle.crypto.params.MLDSAPublicKeyParameters;
+import org.bouncycastle.crypto.signers.MLDSASigner;
 
 import java.io.IOException;
 import java.net.URI;
@@ -15,10 +18,11 @@ import java.security.PublicKey;
 import java.security.Signature;
 import java.security.spec.InvalidKeySpecException;
 import java.security.spec.X509EncodedKeySpec;
+import java.util.Arrays;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -26,10 +30,14 @@ import java.util.concurrent.ConcurrentHashMap;
  * Server-side verification of Fox Login session tokens. Mirrors the TypeScript reference SDK's
  * {@code verifyToken} ({@code server.ts}).
  *
- * <p>Hand-rolled JWS compact serialization parsing and EdDSA (Ed25519) signature verification
- * using only the JDK ({@code KeyFactory}/{@code Signature} "Ed25519", available since Java 15) —
- * no JWT library. Only {@code alg: "EdDSA"} is accepted; every other algorithm, including
- * {@code "none"}, is rejected before any signature is ever examined.
+ * <p>The key is chosen by the token's {@code kid} from the Fox Login key set (cached for an hour;
+ * an unknown {@code kid} fetches it again, at most every 30 seconds), and the token is refused
+ * unless its {@code alg} is the algorithm that key was published with: EdDSA (Ed25519, checked
+ * with the JDK) or ML-DSA-44 (FIPS 204, RFC 9964, checked with BouncyCastle) for applications
+ * whose {@code token_alg} says so. A token cannot choose its own algorithm; {@code none},
+ * {@code HS256}, {@code RS256} and everything else is refused before any signature is examined.
+ * Then issuer, expiry and not-before (60 s leeway), subject and optionally the application are
+ * checked.
  */
 public final class TokenVerifier {
 
@@ -38,13 +46,16 @@ public final class TokenVerifier {
 
     private static final String DEFAULT_JWKS_URL = ISSUER + "/.well-known/jwks.json";
     private static final long CACHE_TTL_MILLIS = 60 * 60 * 1000L;
-    private static final long EXP_LEEWAY_SECONDS = 60L;
+    private static final long UNKNOWN_KID_COOLDOWN_MILLIS = 30 * 1000L;
+    private static final long LEEWAY_SECONDS = 60L;
+    private static final int ML_DSA_44_SIGNATURE_LENGTH = 2420;
 
     // Fixed DER prefix for an X.509 SubjectPublicKeyInfo wrapping a raw 32-byte Ed25519 public
     // key (OID 1.3.101.112). The 32 raw key bytes are appended directly after this prefix.
     private static final byte[] ED25519_SPKI_PREFIX = HexFormat.of().parseHex("302a300506032b6570032100");
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
     private final HttpClient httpClient;
     private final Map<String, CachedKeys> cache = new ConcurrentHashMap<>();
 
@@ -62,125 +73,288 @@ public final class TokenVerifier {
 
     public SessionClaims verify(String token, VerifyOptions options) {
         VerifyOptions opts = options != null ? options : VerifyOptions.none();
+        String pinned = opts.algorithm();
+        if (pinned != null && !VerificationKey.EDDSA.equals(pinned) && !VerificationKey.ML_DSA_44.equals(pinned)) {
+            throw new FoxLoginException(0, "invalid_option", "VerifyOptions.algorithm must be EdDSA or ML-DSA-44.",
+                    false, null, null, Map.of("field", "algorithm"));
+        }
+
+        String[] parts = (token == null ? "" : token).split("\\.", -1);
+        if (parts.length != 3) {
+            throw invalidToken("Malformed token.");
+        }
+
+        JsonNode header = parseObject(parts[0], "header");
+        JsonNode algNode = header.get("alg");
+        String alg = algNode != null && algNode.isTextual() ? algNode.asText() : null;
+        if (!VerificationKey.EDDSA.equals(alg) && !VerificationKey.ML_DSA_44.equals(alg)) {
+            // Refused before any signature is examined, including alg: none.
+            throw invalidToken("The token's algorithm is not accepted (EdDSA or ML-DSA-44 only).");
+        }
+        if (header.has("crit") || header.has("b64")) {
+            throw invalidToken("The token uses an extension that is not supported.");
+        }
+        JsonNode kidNode = header.get("kid");
+        String kid = kidNode != null && kidNode.isTextual() ? kidNode.asText() : null;
+        if (kid == null || kid.isEmpty()) {
+            throw invalidToken("The token has no key id.");
+        }
+        if (pinned != null && !pinned.equals(alg)) {
+            throw invalidToken("The application's tokens are signed with " + pinned + "; this token uses " + alg + ".");
+        }
+
+        VerificationKey key = findKey(kid, opts);
+        if (!key.algorithm().equals(alg)) {
+            throw invalidToken("The token's algorithm is not the algorithm of its key.");
+        }
+
+        byte[] signature = decodePart(parts[2], "signature");
+        byte[] signingInput = (parts[0] + "." + parts[1]).getBytes(StandardCharsets.US_ASCII);
+        boolean verified = VerificationKey.EDDSA.equals(key.algorithm())
+                ? verifyEd25519(buildEd25519PublicKey(key.rawPublicKey()), signingInput, signature)
+                : verifyMlDsa44(key.rawPublicKey(), signingInput, signature);
+        if (!verified) {
+            throw invalidToken("Signature verification failed.");
+        }
+
+        JsonNode payload = parseObject(parts[1], "payload");
+        checkRegisteredClaims(payload);
+
+        SessionClaims claims;
         try {
-            if (token == null) {
-                throw invalidToken("Token is null");
-            }
-            String[] parts = token.split("\\.", -1);
-            if (parts.length != 3) {
-                throw invalidToken("Malformed token: expected header.payload.signature");
-            }
+            claims = MAPPER.convertValue(payload, SessionClaims.class);
+        } catch (IllegalArgumentException e) {
+            throw invalidToken("Malformed claims.");
+        }
 
-            Map<String, Object> header = readJsonMap(base64UrlDecode(parts[0]));
-            Map<String, Object> payload = readJsonMap(base64UrlDecode(parts[1]));
+        if (opts.applicationId() != null && !opts.applicationId().equals(claims.app())) {
+            throw new FoxLoginException(401, "wrong_application",
+                    "The token belongs to another application.", false, null, null, null);
+        }
+        return claims;
+    }
 
-            Object alg = header.get("alg");
-            if (!"EdDSA".equals(alg)) {
-                // Reject before ever attempting to verify a signature, including alg: none.
-                throw invalidToken("Unsupported algorithm: " + alg);
+    /**
+     * Before a sensitive action: throws {@link FoxLoginException} with code
+     * {@code step_up_required} (status 403) and {@code details.factor} {@code password} or
+     * {@code mfa} unless the verified claims show a recent and strong enough authentication. Send
+     * it to the client, which calls {@link FoxLoginClient#stepUp(String, String)} and sends the
+     * request again with the fresh token. A token without {@code auth_time} is not fresh.
+     */
+    public static void requireFreshAuth(SessionClaims claims, FreshAuthOptions options) {
+        if (claims == null || options == null) {
+            throw new IllegalArgumentException("claims and options are required");
+        }
+        long now = System.currentTimeMillis() / 1000;
+        if (options.maxAge() != null && !recent(claims.authTime(), options.maxAge().getSeconds(), now)) {
+            throw stepUp("password", "Confirm it is you to continue.");
+        }
+        if (options.mfa() || options.mfaMaxAge() != null) {
+            if (!claims.mfa()) {
+                throw stepUp("mfa", "This action needs two-factor authentication.");
             }
-            String kid = header.get("kid") instanceof String s ? s : null;
-
-            byte[] signature = parts[2].isEmpty() ? new byte[0] : base64UrlDecode(parts[2]);
-            if (signature.length == 0) {
-                throw invalidToken("Missing signature");
+            if (options.mfaMaxAge() != null && !recent(claims.mfaTime(), options.mfaMaxAge().getSeconds(), now)) {
+                throw stepUp("mfa", "Confirm your two-factor code to continue.");
             }
-
-            Map<String, PublicKey> keys = resolveKeys(opts, kid);
-            PublicKey publicKey = kid != null ? keys.get(kid) : null;
-            if (publicKey == null && kid == null && keys.size() == 1) {
-                publicKey = keys.values().iterator().next();
-            }
-            if (publicKey == null) {
-                throw invalidToken("Unknown key id: " + kid);
-            }
-
-            byte[] signingInput = (parts[0] + "." + parts[1]).getBytes(StandardCharsets.US_ASCII);
-            if (!verifyEd25519(publicKey, signingInput, signature)) {
-                throw invalidToken("Invalid signature");
-            }
-
-            String iss = payload.get("iss") instanceof String s ? s : null;
-            if (!ISSUER.equals(iss)) {
-                throw invalidToken("Wrong issuer: " + iss);
-            }
-
-            long exp = toLong(payload.get("exp"));
-            long now = System.currentTimeMillis() / 1000;
-            if (now > exp + EXP_LEEWAY_SECONDS) {
-                throw invalidToken("Token expired");
-            }
-
-            SessionClaims claims = mapper.convertValue(payload, SessionClaims.class);
-
-            if (opts.applicationId() != null && !opts.applicationId().equals(claims.app())) {
-                throw new FoxLoginException(401, "wrong_application",
-                        "The token belongs to another application.", false, null, null, null);
-            }
-
-            return claims;
-        } catch (FoxLoginException e) {
-            throw e;
-        } catch (Exception e) {
-            throw invalidToken(e.getMessage() != null ? e.getMessage() : "Invalid token");
         }
     }
 
-    private Map<String, Object> readJsonMap(byte[] json) throws IOException {
-        return mapper.readValue(json, new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() {
-        });
+    private static boolean recent(Long at, long limitSeconds, long now) {
+        return at != null && at > 0 && now - at <= limitSeconds;
     }
 
-    private static long toLong(Object n) {
-        if (n instanceof Number num) {
-            return num.longValue();
-        }
-        throw invalidToken("Missing or invalid numeric claim");
+    private static FoxLoginException stepUp(String factor, String message) {
+        return new FoxLoginException(403, "step_up_required", message, false, null, null, Map.of("factor", factor));
     }
 
-    private Map<String, PublicKey> resolveKeys(VerifyOptions opts, String kid) {
-        if (opts.keys() != null && !opts.keys().isEmpty()) {
-            return opts.keys();
+    /**
+     * Parses a JSON Web Key Set into verification keys of both types, keyed by {@code kid}:
+     * Ed25519 ({@code kty} {@code OKP}, {@code crv} {@code Ed25519}, {@code x}) and ML-DSA-44
+     * ({@code kty} {@code AKP}, {@code alg} {@code ML-DSA-44}, {@code pub}). Keys of other types,
+     * keys not for signing and malformed keys are left out.
+     *
+     * @throws FoxLoginException {@code jwks_fetch_failed} when the text is not a JSON object
+     */
+    public static Map<String, VerificationKey> parseJwksKeys(String jwksJson) {
+        JsonNode root;
+        try {
+            root = MAPPER.readTree(jwksJson == null ? "" : jwksJson);
+        } catch (IOException e) {
+            throw new FoxLoginException(0, "jwks_fetch_failed", "The JSON Web Key Set is not valid JSON.");
         }
+        if (root == null || !root.isObject()) {
+            throw new FoxLoginException(0, "jwks_fetch_failed", "The JSON Web Key Set is not valid JSON.");
+        }
+        Map<String, VerificationKey> result = new LinkedHashMap<>();
+        JsonNode keys = root.get("keys");
+        if (keys == null || !keys.isArray()) {
+            return result;
+        }
+        for (JsonNode jwk : keys) {
+            String kid = text(jwk, "kid");
+            String use = text(jwk, "use");
+            if (kid == null || kid.isEmpty() || (jwk.has("use") && !"sig".equals(use))) {
+                continue;
+            }
+            String kty = text(jwk, "kty");
+            String alg = text(jwk, "alg");
+            try {
+                if ("OKP".equals(kty) && "Ed25519".equals(text(jwk, "crv"))
+                        && (!jwk.has("alg") || VerificationKey.EDDSA.equals(alg) || "Ed25519".equals(alg))) {
+                    String x = text(jwk, "x");
+                    if (x != null && isBase64Url(x)) {
+                        result.put(kid, VerificationKey.ed25519(Base64.getUrlDecoder().decode(x)));
+                    }
+                } else if ("AKP".equals(kty) && VerificationKey.ML_DSA_44.equals(alg)) {
+                    String pub = text(jwk, "pub");
+                    if (pub != null && isBase64Url(pub)) {
+                        result.put(kid, VerificationKey.mlDsa44(Base64.getUrlDecoder().decode(pub)));
+                    }
+                }
+            } catch (IllegalArgumentException e) {
+                // A malformed key is left out; a token naming it is refused as an unknown key.
+            }
+        }
+        return result;
+    }
+
+    private static String text(JsonNode node, String field) {
+        JsonNode v = node.get(field);
+        return v != null && v.isTextual() ? v.asText() : null;
+    }
+
+    /** Forgets the cached key sets. */
+    public void clearCache() {
+        cache.clear();
+    }
+
+    /** Makes the cached key set of {@code jwksUrl} older. For tests of the refetch cooldown. */
+    void ageCache(String jwksUrl, long millis) {
+        cache.computeIfPresent(jwksUrl, (url, c) -> new CachedKeys(c.keys(), c.fetchedAtMillis() - millis));
+    }
+
+    private VerificationKey findKey(String kid, VerifyOptions opts) {
+        if (opts.verificationKeys() != null || opts.keys() != null) {
+            if (opts.verificationKeys() != null && opts.verificationKeys().get(kid) != null) {
+                return opts.verificationKeys().get(kid);
+            }
+            if (opts.keys() != null && opts.keys().get(kid) != null) {
+                return VerificationKey.ed25519(rawEd25519(opts.keys().get(kid)));
+            }
+            throw invalidToken("Unknown key id.");
+        }
+
         String url = opts.jwksUrl() != null ? opts.jwksUrl() : DEFAULT_JWKS_URL;
         long now = System.currentTimeMillis();
         CachedKeys cached = cache.get(url);
         if (cached != null && now - cached.fetchedAtMillis() < CACHE_TTL_MILLIS) {
-            if (kid == null || cached.keys().containsKey(kid)) {
-                return cached.keys();
+            VerificationKey known = cached.keys().get(kid);
+            if (known != null) {
+                return known;
             }
-            // kid miss: refetch once before failing
+            // An unknown kid fetches the key set again, but not more often than every 30 seconds:
+            // tokens with made-up key ids must not make us hammer the JWKS endpoint.
+            if (now - cached.fetchedAtMillis() < UNKNOWN_KID_COOLDOWN_MILLIS) {
+                throw invalidToken("Unknown key id.");
+            }
         }
-        Map<String, PublicKey> fetched = fetchJwks(url);
-        cache.put(url, new CachedKeys(fetched, now));
-        return fetched;
+        Map<String, VerificationKey> fetched = fetchJwks(url);
+        cache.put(url, new CachedKeys(fetched, System.currentTimeMillis()));
+        VerificationKey key = fetched.get(kid);
+        if (key == null) {
+            throw invalidToken("Unknown key id.");
+        }
+        return key;
     }
 
-    private Map<String, PublicKey> fetchJwks(String url) {
+    private Map<String, VerificationKey> fetchJwks(String url) {
+        HttpResponse<String> response;
         try {
             HttpRequest request = HttpRequest.newBuilder(URI.create(url)).GET().build();
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
-            if (response.statusCode() != 200) {
-                throw invalidToken("Failed to fetch JWKS: HTTP " + response.statusCode());
-            }
-            JwkSet set = mapper.readValue(response.body(), JwkSet.class);
-            Map<String, PublicKey> map = new LinkedHashMap<>();
-            if (set.keys() != null) {
-                for (Jwk jwk : set.keys()) {
-                    if (jwk.kid() != null && jwk.x() != null) {
-                        map.put(jwk.kid(), buildEd25519PublicKey(jwk.x()));
-                    }
-                }
-            }
-            return map;
-        } catch (FoxLoginException e) {
-            throw e;
+            response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
         } catch (IOException | InterruptedException e) {
             if (e instanceof InterruptedException) {
                 Thread.currentThread().interrupt();
             }
-            throw invalidToken("Could not fetch JWKS from " + url + ": " + e.getMessage());
+            throw new FoxLoginException(0, "jwks_fetch_failed", "Could not fetch the JSON Web Key Set: " + e.getMessage(),
+                    true, null, null, null);
         }
+        int status = response.statusCode();
+        if (status != 200) {
+            throw new FoxLoginException(status, "jwks_fetch_failed", "The JWKS endpoint returned HTTP " + status + ".",
+                    status >= 500, null, null, null);
+        }
+        return Collections.unmodifiableMap(parseJwksKeys(response.body()));
+    }
+
+    private static void checkRegisteredClaims(JsonNode payload) {
+        long now = System.currentTimeMillis() / 1000;
+        if (!ISSUER.equals(text(payload, "iss"))) {
+            throw invalidToken("Unexpected issuer.");
+        }
+        JsonNode exp = payload.get("exp");
+        if (exp == null || !exp.isIntegralNumber()) {
+            throw invalidToken("The token has no expiry.");
+        }
+        if (now - LEEWAY_SECONDS >= exp.asLong()) {
+            throw invalidToken("Token has expired.");
+        }
+        if (payload.has("nbf")) {
+            JsonNode nbf = payload.get("nbf");
+            if (!nbf.isIntegralNumber() || nbf.asLong() - LEEWAY_SECONDS > now) {
+                throw invalidToken("The token is not valid yet.");
+            }
+        }
+        String sub = text(payload, "sub");
+        if (sub == null || sub.isEmpty()) {
+            throw invalidToken("The token has no subject.");
+        }
+    }
+
+    private static JsonNode parseObject(String part, String what) {
+        byte[] bytes = decodePart(part, what);
+        JsonNode node;
+        try {
+            node = MAPPER.readTree(bytes);
+        } catch (IOException e) {
+            throw invalidToken("Malformed token " + what + ".");
+        }
+        if (node == null || !node.isObject()) {
+            throw invalidToken("Malformed token " + what + ".");
+        }
+        return node;
+    }
+
+    private static boolean isBase64Url(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            boolean ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_';
+            if (!ok) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static byte[] decodePart(String part, String what) {
+        if (part.isEmpty() || !isBase64Url(part)) {
+            throw invalidToken("Malformed token " + what + ".");
+        }
+        try {
+            return Base64.getUrlDecoder().decode(part);
+        } catch (IllegalArgumentException e) {
+            throw invalidToken("Malformed token " + what + ".");
+        }
+    }
+
+    /** The raw 32 bytes of a JDK Ed25519 key (the end of its X.509 encoding). */
+    private static byte[] rawEd25519(PublicKey key) {
+        byte[] der = key.getEncoded();
+        if (der == null || der.length != ED25519_SPKI_PREFIX.length + 32
+                || !Arrays.equals(Arrays.copyOf(der, ED25519_SPKI_PREFIX.length), ED25519_SPKI_PREFIX)) {
+            throw invalidToken("The injected key is not an Ed25519 key.");
+        }
+        return Arrays.copyOfRange(der, ED25519_SPKI_PREFIX.length, der.length);
     }
 
     /**
@@ -189,7 +363,10 @@ public final class TokenVerifier {
      * {@code KeyFactory.getInstance("Ed25519")}.
      */
     static PublicKey buildEd25519PublicKey(String xBase64Url) {
-        byte[] raw = base64UrlDecode(xBase64Url);
+        return buildEd25519PublicKey(Base64.getUrlDecoder().decode(xBase64Url));
+    }
+
+    private static PublicKey buildEd25519PublicKey(byte[] raw) {
         byte[] der = new byte[ED25519_SPKI_PREFIX.length + raw.length];
         System.arraycopy(ED25519_SPKI_PREFIX, 0, der, 0, ED25519_SPKI_PREFIX.length);
         System.arraycopy(raw, 0, der, ED25519_SPKI_PREFIX.length, raw.length);
@@ -197,7 +374,7 @@ public final class TokenVerifier {
             KeyFactory keyFactory = KeyFactory.getInstance("Ed25519");
             return keyFactory.generatePublic(new X509EncodedKeySpec(der));
         } catch (NoSuchAlgorithmException | InvalidKeySpecException e) {
-            throw new RuntimeException("Failed to build Ed25519 public key", e);
+            throw invalidToken("The Ed25519 key is malformed.");
         }
     }
 
@@ -212,22 +389,30 @@ public final class TokenVerifier {
         }
     }
 
-    private static byte[] base64UrlDecode(String s) {
-        return Base64.getUrlDecoder().decode(s);
+    /** RFC 9964: pure ML-DSA-44 with an empty context over {@code base64url(header).base64url(payload)}. */
+    static boolean verifyMlDsa44(byte[] encodedPublicKey, byte[] signingInput, byte[] signature) {
+        if (encodedPublicKey.length != VerificationKey.ML_DSA_44_PUBLIC_KEY_LENGTH) {
+            throw invalidToken("The ML-DSA-44 key has the wrong length.");
+        }
+        if (signature.length != ML_DSA_44_SIGNATURE_LENGTH) {
+            throw invalidToken("The signature has the wrong length.");
+        }
+        MLDSAPublicKeyParameters publicKey;
+        try {
+            publicKey = new MLDSAPublicKeyParameters(MLDSAParameters.ml_dsa_44, encodedPublicKey);
+        } catch (RuntimeException e) {
+            throw invalidToken("The ML-DSA-44 key is malformed.");
+        }
+        MLDSASigner verifier = new MLDSASigner();
+        verifier.init(false, publicKey);
+        verifier.update(signingInput, 0, signingInput.length);
+        return verifier.verifySignature(signature);
     }
 
     private static FoxLoginException invalidToken(String message) {
         return new FoxLoginException(401, "invalid_token", message, false, null, null, null);
     }
 
-    private record CachedKeys(Map<String, PublicKey> keys, long fetchedAtMillis) {
-    }
-
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    record JwkSet(List<Jwk> keys) {
-    }
-
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    record Jwk(String kid, String kty, String crv, String x, String alg, String use) {
+    private record CachedKeys(Map<String, VerificationKey> keys, long fetchedAtMillis) {
     }
 }

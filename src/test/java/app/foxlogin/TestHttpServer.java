@@ -22,7 +22,7 @@ import java.util.function.Function;
  */
 final class TestHttpServer implements AutoCloseable {
 
-    record RecordedCall(String path, String method, Map<String, List<String>> headers, String body) {
+    record RecordedCall(String path, String method, Map<String, List<String>> headers, String body, String query) {
     }
 
     record Response(int status, String body, Map<String, String> headers) {
@@ -45,7 +45,8 @@ final class TestHttpServer implements AutoCloseable {
         requestCount.incrementAndGet();
         String path = exchange.getRequestURI().getPath();
         String body = readBody(exchange.getRequestBody());
-        RecordedCall call = new RecordedCall(path, exchange.getRequestMethod(), exchange.getRequestHeaders(), body);
+        RecordedCall call = new RecordedCall(path, exchange.getRequestMethod(), exchange.getRequestHeaders(), body,
+                exchange.getRequestURI().getRawQuery());
         calls.add(call);
 
         Function<RecordedCall, Response> handler = routes.get(path);

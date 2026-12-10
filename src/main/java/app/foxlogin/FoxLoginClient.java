@@ -324,7 +324,11 @@ public final class FoxLoginClient {
         long expiresAt = System.currentTimeMillis() + tokenPair.expiresIn() * 1000L;
         StoredSession current = session;
         String h = host != null ? host : (current != null ? current.host() : null);
-        persist(new StoredSession(h, user, tokenPair.refreshToken(), tokenPair.accessToken(), expiresAt));
+        // A token pair without a session id (older servers) keeps the id the session had.
+        String sessionId = tokenPair.sessionId() != null && !tokenPair.sessionId().isEmpty()
+                ? tokenPair.sessionId()
+                : (current != null ? current.sessionId() : null);
+        persist(new StoredSession(h, user, tokenPair.refreshToken(), tokenPair.accessToken(), expiresAt, sessionId));
     }
 
     private void persist(StoredSession s) {
@@ -342,7 +346,7 @@ public final class FoxLoginClient {
         if (s == null) {
             return;
         }
-        persist(new StoredSession(s.host(), user, s.refreshToken(), s.accessToken(), s.expiresAtMillis()));
+        persist(new StoredSession(s.host(), user, s.refreshToken(), s.accessToken(), s.expiresAtMillis(), s.sessionId()));
     }
 
     private void clearSession() {
@@ -618,8 +622,14 @@ public final class FoxLoginClient {
      */
     public GoogleRedirectResult handleRedirect(String url, String expectedState) {
         Map<String, String> q = queryParams(url);
-        if (!q.containsKey("fox_code") && !q.containsKey("fox_status") && !q.containsKey("fox_error")) {
+        if (!q.containsKey("fox_code") && !q.containsKey("fox_status") && !q.containsKey("fox_error")
+                && !q.containsKey("fox_magic")) {
             return null;
+        }
+        String magic = q.get("fox_magic");
+        if (magic != null && !magic.isEmpty()) {
+            // A magic link may be opened in another browser than the one that asked for it: no state check.
+            return new GoogleRedirectResult.Completed(signInWithMagicLink(magic, q.get("fox_region")));
         }
         if (expectedState != null && !expectedState.isEmpty() && !expectedState.equals(q.get("state"))) {
             throw new FoxLoginException(400, "invalid_state", "The sign-in did not start in this browser. Start again.",
@@ -627,8 +637,8 @@ public final class FoxLoginClient {
         }
         String err = q.get("fox_error");
         if (err != null && !err.isEmpty()) {
-            throw new FoxLoginException(400, err, "Google sign-in did not finish (" + err + ").",
-                    !"access_denied".equals(err), null, null, null);
+            throw new FoxLoginException(400, err, "The sign-in did not finish (" + err + ").",
+                    !"access_denied".equals(err) && !"email_not_verified".equals(err), null, null, null);
         }
         String status = q.get("fox_status");
         String ticket = q.getOrDefault("fox_ticket", "");
@@ -702,7 +712,22 @@ public final class FoxLoginClient {
 
     /** Emails a password reset code. Always resolves to {@code {"status": "code_sent"}}. */
     public CodeSentResult startPasswordReset(String email) {
-        Map<String, Object> body = Map.of("email", email);
+        return startPasswordReset(email, null);
+    }
+
+    /**
+     * Emails a password reset. When the application resets by link
+     * ({@link AppConfig#passwordReset()} {@code method} {@code link}), the email links to
+     * {@code redirectUrl} (one of the application's redirect URLs) with a {@code prt_…} token:
+     * read it there and call {@link #confirmPasswordResetLink(String, String)}. {@code null}
+     * leaves it out. Always resolves to {@code {"status": "code_sent"}}.
+     */
+    public CodeSentResult startPasswordReset(String email, String redirectUrl) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("email", email);
+        if (redirectUrl != null && !redirectUrl.isEmpty()) {
+            body.put("redirect_url", redirectUrl);
+        }
         return post("/v1/client/password_reset", body, CodeSentResult.class, hostForEmail(email));
     }
 
@@ -717,7 +742,20 @@ public final class FoxLoginClient {
 
     /** Second step when a sign-in returned {@link SignInResult.MfaRequired}: a TOTP or recovery code. */
     public User verifyMfa(String mfaToken, String code) {
-        Map<String, Object> body = Map.of("mfa_token", mfaToken, "code", code);
+        return verifyMfa(mfaToken, code, null);
+    }
+
+    /**
+     * {@link #verifyMfa(String, String)} naming the factor: {@code totp}, {@code recovery} or
+     * {@code sms} (after {@link #sendMfaSmsCode(String)}). {@code null} lets the server decide.
+     */
+    public User verifyMfa(String mfaToken, String code, String factor) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("mfa_token", mfaToken);
+        body.put("code", code);
+        if (factor != null && !factor.isEmpty()) {
+            body.put("factor", factor);
+        }
         String host = mfaHosts.getOrDefault(mfaToken, baseUrl);
         Session s = post("/v1/client/sign_in/mfa", body, Session.class, host);
         mfaHosts.remove(mfaToken);
@@ -842,11 +880,11 @@ public final class FoxLoginClient {
         SignInResponse r = post(path, body, SignInResponse.class, host);
         if ("mfa_required".equals(r.status())) {
             mfaHosts.put(r.mfaToken(), host);
-            return new SignInResult.MfaRequired(r.mfaToken());
+            return new SignInResult.MfaRequired(r.mfaToken(), r.factors());
         }
         if ("mfa_setup_required".equals(r.status())) {
             mfaHosts.put(r.mfaToken(), host);
-            return new SignInResult.MfaSetupRequired(r.mfaToken());
+            return new SignInResult.MfaSetupRequired(r.mfaToken(), r.factors());
         }
         TokenPair tokenPair = new TokenPair(r.sessionId(), r.accessToken(), r.refreshToken(), r.tokenType(), r.expiresIn());
         // The session belongs to the user's region (a Google sign-up may be created elsewhere).
@@ -941,6 +979,537 @@ public final class FoxLoginClient {
         }
     }
 
+    // ---- contract 0.10: sign-up in steps, reset links, step-up, invitations, other providers,
+    // magic links, SMS as a second factor, passkeys and hosted pages ----
+
+    private static final List<String> SOCIAL_PROVIDERS = List.of("google", "microsoft", "github", "apple");
+    private static final List<String> HOSTED_PAGES = List.of("sign-in", "sign-up", "reset-password");
+    private static final Pattern TOKEN_REGION_PATTERN = Pattern.compile("^(prt|fit)_([a-z]{2})_");
+    private static final java.security.SecureRandom RANDOM = new java.security.SecureRandom();
+
+    private static FoxLoginException emptyResponse() {
+        return new FoxLoginException(0, "empty_response", "The server returned an empty response.");
+    }
+
+    private static FoxLoginException invalidPhone() {
+        return new FoxLoginException(0, "invalid_field", "phone: an international number such as +905321234567.",
+                false, null, null, Map.of("field", "phone"));
+    }
+
+    private static void checkProfilePhone(Map<String, Object> profile) {
+        Object phone = profile != null ? profile.get("phone") : null;
+        if (phone instanceof String p && !p.isBlank() && Validators.normalizePhone(p) == null) {
+            throw invalidPhone();
+        }
+    }
+
+    private static <T> T orThrowEmpty(T value) {
+        if (value == null) {
+            throw emptyResponse();
+        }
+        return value;
+    }
+
+    /** The host of the region a token names ({@code prt_tr_…}, {@code fit_eu_…}), or the entry host. */
+    private String hostOfToken(String token, String prefix) {
+        Matcher m = TOKEN_REGION_PATTERN.matcher(token == null ? "" : token);
+        return m.find() && m.group(1).equals(prefix) ? hostOf(m.group(2)) : baseUrl;
+    }
+
+    /** The host to retry at for a 409 {@code wrong_region} answer, or {@code null}. */
+    private String wrongRegionHost(FoxLoginException e) {
+        if (!"wrong_region".equals(e.getCode()) || !(e.getDetails().get("host") instanceof String host) || host.isEmpty()) {
+            return null;
+        }
+        Object region = e.getDetails().get("region");
+        String override = region != null ? hostOverrides.get(region.toString().toUpperCase(Locale.ROOT)) : null;
+        return override != null ? override : stripSlash(host);
+    }
+
+    private String mfaHost(String mfaToken) {
+        return mfaHosts.getOrDefault(mfaToken, baseUrl);
+    }
+
+    /** A call for the signed-in user, at their region. Throws {@code signed_out} (401) without a session. */
+    private <T> T authed(String method, String path, Object body, Class<T> type) {
+        String token = getToken();
+        if (token == null) {
+            throw new FoxLoginException(401, "signed_out", "Sign in first.");
+        }
+        try {
+            HttpRequest.Builder request = HttpRequest.newBuilder()
+                    .uri(URI.create(sessionHost(session) + path))
+                    .header("X-Fox-Publishable-Key", publishableKey)
+                    .header("Authorization", "Bearer " + token)
+                    .header("Accept", "application/json");
+            if (body != null) {
+                request.header("Content-Type", "application/json")
+                        .method(method, HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body)));
+            } else {
+                request.method(method, HttpRequest.BodyPublishers.noBody());
+            }
+            return HttpSupport.send(httpClient, mapper, request.build(), type);
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    private static String buildUrl(String base, List<String[]> query) {
+        StringBuilder url = new StringBuilder(base);
+        char sep = '?';
+        for (String[] kv : query) {
+            url.append(sep).append(encode(kv[0])).append('=').append(encode(kv[1]));
+            sep = '&';
+        }
+        return url.toString();
+    }
+
+    /**
+     * Sign-up in steps, step 1: emails a code to the address. Always resolves to
+     * {@code verification_sent}, also when the address already has an account. The request goes
+     * to the region of {@code country} (and follows one {@code wrong_region} answer). A malformed
+     * email throws {@code invalid_email} (status 0) before anything is sent.
+     */
+    public StatusResult startSignUp(String email, String country) {
+        if (!Validators.isValidEmail(email)) {
+            throw new FoxLoginException(0, "invalid_email", "Enter a valid email address.", false, null, null,
+                    Map.of("field", "email"));
+        }
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("email", email);
+        body.put("country", country);
+        String host = hostOf(regionForCountry(country));
+        try {
+            post("/v1/client/sign_up/start", body, Void.class, host);
+        } catch (FoxLoginException e) {
+            String next = wrongRegionHost(e);
+            if (next == null) {
+                throw e;
+            }
+            host = next;
+            post("/v1/client/sign_up/start", body, Void.class, host);
+        }
+        emailHosts.put(email.strip().toLowerCase(Locale.ROOT), host);
+        return new StatusResult("verification_sent");
+    }
+
+    /**
+     * Step 2 (optional): is the emailed code right? Resolves to {@code code_valid}; the code stays
+     * usable for {@link #completeSignUp(String, String, String, String, Map)}.
+     */
+    public StatusResult checkSignUpCode(String email, String code) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("email", email);
+        body.put("code", code);
+        return orThrowEmpty(post("/v1/client/sign_up/code", body, StatusResult.class, hostForEmail(email)));
+    }
+
+    /**
+     * Step 3: creates the account with the code, the password, and optionally the name and the
+     * values of the application's user fields ({@code null} leaves them out), and signs in. A
+     * {@code phone} value that isn't an international number throws {@code invalid_field}
+     * (status 0) before anything is sent.
+     */
+    public SignInResult completeSignUp(String email, String code, String password, String name, Map<String, Object> profile) {
+        checkProfilePhone(profile);
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("email", email);
+        body.put("code", code);
+        body.put("password", password);
+        if (name != null) {
+            body.put("name", name);
+        }
+        if (profile != null) {
+            body.put("profile", profile);
+        }
+        return completeSignIn("/v1/client/sign_up/complete", body, hostForEmail(email));
+    }
+
+    /**
+     * Whether the token of a password reset link ({@code prt_…}) is still usable: resolves to
+     * {@code valid}. Sent to the region the token names.
+     */
+    public StatusResult checkPasswordResetLink(String token) {
+        return orThrowEmpty(post("/v1/client/password_reset/link/check", Map.of("token", token), StatusResult.class,
+                hostOfToken(token, "prt")));
+    }
+
+    /** Sets the new password with the token of a reset link, ends all other sessions and signs in. */
+    public SignInResult confirmPasswordResetLink(String token, String password) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("token", token);
+        body.put("password", password);
+        return completeSignIn("/v1/client/password_reset/link/confirm", body, hostOfToken(token, "prt"));
+    }
+
+    /**
+     * The signed-in user confirms it is them, with their {@code password} or a second-factor
+     * {@code code} (TOTP, recovery or SMS; give exactly one, the other {@code null}). The stored
+     * access token is replaced with a fresh one whose {@code auth_time} (and {@code mfa_time} for
+     * a code) is now; the refresh token stays. Call it when your backend answers
+     * {@code step_up_required} (see {@link TokenVerifier#requireFreshAuth}), then send the request
+     * again. Both or neither throws {@code invalid_field} (status 0) before anything is sent.
+     */
+    public StepUpResult stepUp(String password, String code) {
+        boolean hasPassword = password != null && !password.isEmpty();
+        boolean hasCode = code != null && !code.isEmpty();
+        if (hasPassword == hasCode) {
+            throw new FoxLoginException(0, "invalid_field", "Give the password or a code, not both.", false, null, null,
+                    Map.of("field", hasPassword ? "code" : "password"));
+        }
+        Map<String, Object> body = hasPassword ? Map.of("password", password) : Map.of("code", code);
+        StepUpResponse r = orThrowEmpty(authed("POST", "/v1/client/step_up", body, StepUpResponse.class));
+        if (r.accessToken() != null && !r.accessToken().isEmpty()) {
+            StoredSession s = session;
+            if (s != null) {
+                String sessionId = r.sessionId() != null && !r.sessionId().isEmpty() ? r.sessionId() : s.sessionId();
+                persist(new StoredSession(s.host(), s.user(), s.refreshToken(), r.accessToken(),
+                        System.currentTimeMillis() + r.expiresIn() * 1000L, sessionId));
+            }
+        }
+        return new StepUpResult(r.authTime(), r.amr(), r.mfa());
+    }
+
+    /**
+     * What an invitation link ({@code fit_…} token) invites to: the application, the email, the
+     * country, the fields to fill in and whether a password is needed. Sent to the region the
+     * token names (following one {@code wrong_region} answer).
+     */
+    public InvitationInfo lookupInvitation(String token) {
+        Map<String, Object> body = Map.of("token", token);
+        String host = hostOfToken(token, "fit");
+        try {
+            return orThrowEmpty(post("/v1/client/invitations/lookup", body, InvitationInfo.class, host));
+        } catch (FoxLoginException e) {
+            String next = wrongRegionHost(e);
+            if (next == null) {
+                throw e;
+            }
+            return orThrowEmpty(post("/v1/client/invitations/lookup", body, InvitationInfo.class, next));
+        }
+    }
+
+    /**
+     * Accepts an invitation: creates the account (the email is already verified) and signs in.
+     * {@code password} when {@link InvitationInfo#password()} asks for one; {@code null} leaves
+     * {@code password}, {@code name} or {@code profile} out. A malformed {@code phone} value
+     * throws {@code invalid_field} (status 0) before anything is sent.
+     */
+    public SignInResult acceptInvitation(String token, String password, String name, Map<String, Object> profile) {
+        checkProfilePhone(profile);
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("token", token);
+        if (password != null) {
+            body.put("password", password);
+        }
+        if (name != null) {
+            body.put("name", name);
+        }
+        if (profile != null) {
+            body.put("profile", profile);
+        }
+        String host = hostOfToken(token, "fit");
+        try {
+            return completeSignIn("/v1/client/invitations/accept", body, host);
+        } catch (FoxLoginException e) {
+            String next = wrongRegionHost(e);
+            if (next == null) {
+                throw e;
+            }
+            return completeSignIn("/v1/client/invitations/accept", body, next);
+        }
+    }
+
+    /**
+     * The URL that starts sign-in with {@code provider} ({@code google}, {@code microsoft},
+     * {@code github} or {@code apple}); redirect the browser to it. The return is handled by
+     * {@link #handleRedirect(String, String)}, the same way for every provider. Any other
+     * provider throws {@code invalid_provider} (status 0, {@code details.field = "provider"}).
+     *
+     * @param state   returned unchanged on the redirect URI ({@code null} to leave out)
+     * @param country used when the sign-in creates a new user ({@code null} to leave out)
+     */
+    public String oauthSignInUrl(String provider, String redirectUri, String state, String country) {
+        if (!SOCIAL_PROVIDERS.contains(provider)) {
+            throw new FoxLoginException(0, "invalid_provider", "Provider must be one of: google, microsoft, github, apple.",
+                    false, null, null, Map.of("field", "provider"));
+        }
+        List<String[]> query = new java.util.ArrayList<>();
+        query.add(new String[] {"publishable_key", publishableKey});
+        query.add(new String[] {"redirect_uri", redirectUri});
+        if (state != null && !state.isEmpty()) {
+            query.add(new String[] {"state", state});
+        }
+        if (country != null && !country.isEmpty()) {
+            query.add(new String[] {"country", country});
+        }
+        return buildUrl(baseUrl + "/v1/oauth/" + provider + "/start", query);
+    }
+
+    /**
+     * Emails a sign-in link. {@code redirectUri} is the page of yours the link returns to (one of
+     * the application's redirect URLs), with {@code fox_magic} and {@code fox_region} in the
+     * query: {@link #handleRedirect(String)} signs in there. Always resolves to {@code link_sent}.
+     */
+    public StatusResult sendMagicLink(String email, String redirectUri) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("email", email);
+        body.put("redirect_uri", redirectUri);
+        StatusResult r = post("/v1/client/sign_in/magic_link", body, StatusResult.class, hostForEmail(email));
+        return r != null ? r : new StatusResult("link_sent");
+    }
+
+    /**
+     * Signs in with the token of a magic link ({@code fox_magic}), at the region the link names
+     * ({@code fox_region}; {@code null} uses the entry host). {@link #handleRedirect(String)} does
+     * this for you. There is no state check: the link may be opened in another browser than the
+     * one that asked for it.
+     */
+    public SignInResult signInWithMagicLink(String token, String region) {
+        String host = region != null && !region.isBlank() ? hostOf(region) : baseUrl;
+        return completeSignIn("/v1/client/sign_in/magic_link/verify", Map.of("token", token), host);
+    }
+
+    /**
+     * Texts the code during a sign-in that returned {@link SignInResult.MfaRequired} with
+     * {@code sms} in its factors. Then call {@link #verifyMfa(String, String, String)} with factor
+     * {@code sms}.
+     */
+    public StatusResult sendMfaSmsCode(String mfaToken) {
+        StatusResult r = post("/v1/client/sign_in/mfa/sms", Map.of("mfa_token", mfaToken), StatusResult.class,
+                mfaHost(mfaToken));
+        return r != null ? r : new StatusResult("code_sent");
+    }
+
+    /**
+     * Starts SMS two-factor setup: texts a code to {@code phone}. For the signed-in user
+     * ({@code mfaToken} {@code null}), or with the {@code mfaToken} of
+     * {@link SignInResult.MfaSetupRequired}. A malformed number throws {@code invalid_field}
+     * (status 0) before anything is sent.
+     */
+    public StatusResult setupSmsMfa(String phone, String mfaToken) {
+        String normalized = phone != null ? Validators.normalizePhone(phone) : null;
+        if (normalized == null) {
+            throw invalidPhone();
+        }
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("phone", normalized);
+        StatusResult r = mfaCall("/v1/client/mfa/sms/setup", body, mfaToken, StatusResult.class);
+        return r != null ? r : new StatusResult("code_sent");
+    }
+
+    /**
+     * Turns SMS two-factor on with the texted code. With {@code mfaToken} the waiting sign-in
+     * finishes too: the session is stored and {@link SmsMfaEnabled#user()} is set.
+     */
+    public SmsMfaEnabled enableSmsMfa(String code, String mfaToken) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("code", code);
+        SmsEnableResponse r = orThrowEmpty(mfaCall("/v1/client/mfa/sms/enable", body, mfaToken, SmsEnableResponse.class));
+        User user = null;
+        if (mfaToken != null && r.user() != null && r.accessToken() != null) {
+            String host = mfaHost(mfaToken);
+            mfaHosts.remove(mfaToken);
+            saveSession(r.user(), new TokenPair(r.sessionId(), r.accessToken(), r.refreshToken(), r.tokenType(), r.expiresIn()),
+                    host);
+            user = r.user();
+        }
+        return new SmsMfaEnabled(r.phone() != null ? r.phone() : "", user);
+    }
+
+    /** Texts a code to the signed-in user's two-factor phone (to remove the factor, or for {@link #stepUp}). */
+    public StatusResult sendSmsMfaCode() {
+        StatusResult r = mfaCall("/v1/client/mfa/sms/send", new LinkedHashMap<>(), null, StatusResult.class);
+        return r != null ? r : new StatusResult("code_sent");
+    }
+
+    /** Turns SMS two-factor off for the signed-in user; needs a current code. */
+    public void removeSmsMfa(String code) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("code", code);
+        mfaCall("/v1/client/mfa/sms/remove", body, null, Void.class);
+    }
+
+    // Passkeys: Java has no WebAuthn prompt of its own. Hand PasskeyChallenge.options() to the
+    // platform's authenticator API (in a browser: navigator.credentials.create / .get with its
+    // publicKey) and send the credential's JSON (toJSON()) back as `credential` (any value
+    // Jackson can serialise, such as a JsonNode or a Map).
+
+    /** Step 1 of the signed-in user adding a passkey: the creation options. */
+    public PasskeyChallenge startPasskeyRegistration() {
+        return orThrowEmpty(authed("POST", "/v1/client/passkeys/register/start", null, PasskeyChallenge.class));
+    }
+
+    /** Step 2: the authenticator's answer. {@code name} {@code null} lets the server name it. Returns the new passkey. */
+    public Passkey finishPasskeyRegistration(String passkeyToken, Object credential, String name) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("passkey_token", passkeyToken);
+        body.put("credential", credential);
+        if (name != null && !name.isEmpty()) {
+            body.put("name", name);
+        }
+        return orThrowEmpty(authed("POST", "/v1/client/passkeys/register/finish", body, Passkey.class));
+    }
+
+    /** The signed-in user's passkeys. */
+    public List<Passkey> listPasskeys() {
+        PasskeyList list = authed("GET", "/v1/client/passkeys", null, PasskeyList.class);
+        return list != null && list.data() != null ? list.data() : List.of();
+    }
+
+    /** Renames one of the signed-in user's passkeys. */
+    public Passkey renamePasskey(String id, String name) {
+        return orThrowEmpty(authed("PATCH", "/v1/client/passkeys/" + encode(id), Map.of("name", name), Passkey.class));
+    }
+
+    /** Removes one of the signed-in user's passkeys. */
+    public void deletePasskey(String id) {
+        authed("DELETE", "/v1/client/passkeys/" + encode(id), null, Void.class);
+    }
+
+    /** Starts a sign-in with a passkey, with no email typed: the request options. */
+    public PasskeyChallenge startPasskeySignIn() {
+        HttpRequest request = HttpRequest.newBuilder()
+                .uri(URI.create(baseUrl + "/v1/client/sign_in/passkey"))
+                .header("X-Fox-Publishable-Key", publishableKey)
+                .header("Accept", "application/json")
+                .POST(HttpRequest.BodyPublishers.noBody())
+                .build();
+        return orThrowEmpty(HttpSupport.send(httpClient, mapper, request, PasskeyChallenge.class));
+    }
+
+    /** Sends the authenticator's answer and signs the user in. */
+    public SignInResult finishPasskeySignIn(String passkeyToken, Object credential) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("passkey_token", passkeyToken);
+        body.put("credential", credential);
+        return completeSignIn("/v1/client/sign_in/passkey/verify", body, baseUrl);
+    }
+
+    /**
+     * The request options for the user's passkey during a sign-in that returned
+     * {@link SignInResult.MfaRequired} with {@code passkey} in its factors.
+     */
+    public PasskeyChallenge startPasskeyMfa(String mfaToken) {
+        return orThrowEmpty(post("/v1/client/sign_in/mfa/passkey", Map.of("mfa_token", mfaToken), PasskeyChallenge.class,
+                mfaHost(mfaToken)));
+    }
+
+    /** Uses the passkey as the second factor: finishes the sign-in, stores the session and returns the user. */
+    public User finishPasskeyMfa(String mfaToken, String passkeyToken, Object credential) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("mfa_token", mfaToken);
+        body.put("passkey_token", passkeyToken);
+        body.put("credential", credential);
+        String host = mfaHost(mfaToken);
+        Session s = orThrowEmpty(post("/v1/client/sign_in/mfa/passkey/verify", body, Session.class, host));
+        mfaHosts.remove(mfaToken);
+        saveSession(s.user(), s.toTokenPair(), host);
+        return s.user();
+    }
+
+    /** A random PKCE code verifier (43 characters) and its S256 challenge, for the hosted pages. */
+    public static Pkce createPkce() {
+        byte[] bytes = new byte[32];
+        RANDOM.nextBytes(bytes);
+        java.util.Base64.Encoder b64 = java.util.Base64.getUrlEncoder().withoutPadding();
+        String verifier = b64.encodeToString(bytes);
+        try {
+            byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(verifier.getBytes(StandardCharsets.US_ASCII));
+            return new Pkce(verifier, b64.encodeToString(digest));
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is not available", e);
+        }
+    }
+
+    /**
+     * The URL of a page Fox Login hosts for the application; redirect the browser to it.
+     * {@code page} is {@code sign-in} ({@code null} too), {@code sign-up} or
+     * {@code reset-password}; {@code locale} {@code en}, {@code tr} or {@code de} ({@code null} to
+     * leave out). Keep {@code state} (required) and the PKCE verifier; the page returns to
+     * {@code redirectUri} with {@code code}, {@code state} and {@code fox_region} for
+     * {@link #handleHostedRedirect}.
+     */
+    public String hostedSignInUrl(String redirectUri, String state, String codeChallenge, String page, String locale) {
+        String p = page == null || page.isEmpty() ? "sign-in" : page;
+        if (!HOSTED_PAGES.contains(p)) {
+            throw new FoxLoginException(0, "invalid_field", "page must be sign-in, sign-up or reset-password.",
+                    false, null, null, Map.of("field", "page"));
+        }
+        if (state == null || state.isEmpty()) {
+            throw new FoxLoginException(0, "invalid_state", "state is required: keep it and compare it on return.");
+        }
+        List<String[]> query = new java.util.ArrayList<>();
+        query.add(new String[] {"publishable_key", publishableKey});
+        query.add(new String[] {"redirect_uri", redirectUri});
+        query.add(new String[] {"state", state});
+        query.add(new String[] {"code_challenge", codeChallenge});
+        query.add(new String[] {"code_challenge_method", "S256"});
+        if (locale != null && !locale.isEmpty()) {
+            query.add(new String[] {"locale", locale});
+        }
+        return buildUrl(baseUrl + "/hosted/" + p, query);
+    }
+
+    /**
+     * Exchanges the code a hosted page returned for a session, at the region in
+     * {@code fox_region} ({@code region}; {@code null} uses the entry host). A refusal is
+     * {@code invalid_grant} (400) with {@code details.reason}.
+     */
+    public SignInResult exchangeHostedCode(String code, String codeVerifier, String redirectUri, String region) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("code", code);
+        body.put("code_verifier", codeVerifier);
+        body.put("redirect_uri", redirectUri);
+        String host = region != null && !region.isBlank() ? hostOf(region) : baseUrl;
+        return completeSignIn("/v1/client/hosted/token", body, host);
+    }
+
+    /**
+     * Call on the page a hosted page returns to, with its full {@code url} and what you kept.
+     * Returns {@code null} when the URL carries no {@code code}; throws {@code invalid_state}
+     * (400) unless its {@code state} is {@code state}; otherwise exchanges the code at
+     * {@code fox_region} and signs the user in.
+     */
+    public SignInResult handleHostedRedirect(String url, String state, String codeVerifier, String redirectUri) {
+        Map<String, String> q = queryParams(url);
+        String code = q.get("code");
+        if (code == null || code.isEmpty()) {
+            return null;
+        }
+        String returned = q.get("state");
+        if (state == null || state.isEmpty() || returned == null || !java.security.MessageDigest.isEqual(
+                returned.getBytes(StandardCharsets.UTF_8), state.getBytes(StandardCharsets.UTF_8))) {
+            throw new FoxLoginException(400, "invalid_state", "The sign-in did not start in this browser. Start again.",
+                    false, null, null, null);
+        }
+        return exchangeHostedCode(code, codeVerifier, redirectUri, q.get("fox_region"));
+    }
+
+    /**
+     * The URL of the hosted sign-out page for the current session, at the user's region;
+     * {@code null} when nobody is signed in or the stored session has no id (sessions stored
+     * before 0.10.0). {@code state} and {@code locale} may be {@code null}.
+     */
+    public String hostedSignOutUrl(String redirectUri, String state, String locale) {
+        StoredSession s = session;
+        if (s == null || s.sessionId() == null || s.sessionId().isEmpty()) {
+            return null;
+        }
+        List<String[]> query = new java.util.ArrayList<>();
+        query.add(new String[] {"publishable_key", publishableKey});
+        query.add(new String[] {"redirect_uri", redirectUri});
+        query.add(new String[] {"session_id", s.sessionId()});
+        if (state != null && !state.isEmpty()) {
+            query.add(new String[] {"state", state});
+        }
+        if (locale != null && !locale.isEmpty()) {
+            query.add(new String[] {"locale", locale});
+        }
+        return buildUrl(sessionHost(s) + "/hosted/sign-out", query);
+    }
+
     private <T> T post(String path, Object body, Class<T> type) {
         return post(path, body, type, baseUrl);
     }
@@ -967,7 +1536,8 @@ public final class FoxLoginClient {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
-    record StoredSession(String host, User user, String refreshToken, String accessToken, long expiresAtMillis) {
+    record StoredSession(String host, User user, String refreshToken, String accessToken, long expiresAtMillis,
+            String sessionId) {
     }
 
     /** {@code POST /v1/client/locate}: the region (and its host) where an address signs in. */
@@ -993,10 +1563,38 @@ public final class FoxLoginClient {
             String status,
             User user,
             @JsonProperty("mfa_token") String mfaToken,
+            List<String> factors,
             @JsonProperty("session_id") String sessionId,
             @JsonProperty("access_token") String accessToken,
             @JsonProperty("refresh_token") String refreshToken,
             @JsonProperty("token_type") String tokenType,
             @JsonProperty("expires_in") long expiresIn) {
+    }
+
+    /** {@code POST /v1/client/step_up}: a fresh access token and its authentication facts. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    record StepUpResponse(
+            @JsonProperty("access_token") String accessToken,
+            @JsonProperty("expires_in") long expiresIn,
+            @JsonProperty("session_id") String sessionId,
+            @JsonProperty("auth_time") long authTime,
+            List<String> amr,
+            boolean mfa) {
+    }
+
+    /** {@code POST /v1/client/mfa/sms/enable}: the phone, plus a session when finishing a sign-in. */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    record SmsEnableResponse(
+            String phone,
+            User user,
+            @JsonProperty("session_id") String sessionId,
+            @JsonProperty("access_token") String accessToken,
+            @JsonProperty("refresh_token") String refreshToken,
+            @JsonProperty("token_type") String tokenType,
+            @JsonProperty("expires_in") long expiresIn) {
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    record PasskeyList(List<Passkey> data) {
     }
 }

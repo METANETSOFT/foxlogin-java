@@ -2,8 +2,9 @@
 
 Official Java SDK for [Fox Login](https://foxlogin.app): end-user sign-up/sign-in, server-side
 session token verification, and the management API. Built on `java.net.http.HttpClient` and
-Jackson; no JWT library — EdDSA (Ed25519) verification is hand-rolled using the JDK's own
-`KeyFactory`/`Signature` support. Targets Java 17.
+Jackson; no JWT library. Session tokens are verified with EdDSA (Ed25519, the JDK's own
+`KeyFactory`/`Signature`) or ML-DSA-44 (FIPS 204, with BouncyCastle's `bcprov-jdk18on`, which the
+JDK only has from Java 24 on). Targets Java 17.
 
 ## Install
 
@@ -21,13 +22,13 @@ which builds it from this repository's tags:
 <dependency>
   <groupId>com.github.METANETSOFT</groupId>
   <artifactId>foxlogin-java</artifactId>
-  <version>v0.9.0</version>
+  <version>v0.10.0-beta.1</version>
 </dependency>
 ```
 
 Gradle: `repositories { maven { url "https://jitpack.io" } }` and
-`implementation "com.github.METANETSOFT:foxlogin-java:v0.9.0"`. (Built locally with `mvn install`,
-the coordinates are `app.foxlogin:foxlogin:0.9.0`.)
+`implementation "com.github.METANETSOFT:foxlogin-java:v0.10.0-beta.1"`. (Built locally with `mvn install`,
+the coordinates are `app.foxlogin:foxlogin:0.10.0-beta.1`.) 0.10.0-beta.1 is a pre-release.
 
 ## Quick start — client (end user)
 
@@ -204,6 +205,96 @@ fox.updateProfile("Ece", Map.of("username", "ece")); // only "user can edit" fie
 `updateProfile` errors: `field_not_editable`, `missing_field`, `invalid_field` (400),
 `field_taken` (409); both calls throw `signed_out` (401) when nobody is signed in.
 
+### Sign-up in steps, reset links, magic links and other providers
+
+```java
+// Sign-up in three steps: email first, then the code, then the password and fields.
+fox.startSignUp(email, "TR");                         // emails a code (always "verification_sent")
+fox.checkSignUpCode(email, code);                     // optional: "code_valid", the code stays usable
+SignInResult r = fox.completeSignUp(email, code, password, "Ayşe", Map.of("username", "ayse"));
+
+// Password reset by link (AppConfig.passwordReset().method() equals "link"): the email links to
+// your page with ?token=prt_...
+fox.startPasswordReset(email, "https://app.example/reset");
+fox.checkPasswordResetLink(token);                    // "valid", or invalid_token
+fox.confirmPasswordResetLink(token, newPassword);     // signs in
+
+// Magic links: the email links to your redirect URI with fox_magic and fox_region.
+fox.sendMagicLink(email, "https://app.example/callback");
+// On that page (no state check: the link may open in another browser):
+GoogleRedirectResult back = fox.handleRedirect(currentUrl);
+
+// Google, Microsoft, GitHub and Apple start the same way and return to handleRedirect.
+String url = fox.oauthSignInUrl("github", "https://app.example/callback", state, null);
+```
+
+`fox_error` on the return throws `FoxLoginException` with that code ("The sign-in did not
+finish (…)"); `access_denied` and `email_not_verified` are not retryable.
+
+A sign-in can ask for a second factor: `SignInResult.MfaRequired.factors()` lists the user's
+factors (`totp`, `sms`, `passkey`). For SMS, `fox.sendMfaSmsCode(mfaToken)` then
+`fox.verifyMfa(mfaToken, code, "sms")`. SMS as a second factor is set up with
+`setupSmsMfa(phone, mfaToken)` and `enableSmsMfa(code, mfaToken)` (`mfaToken` `null` for the
+signed-in user), and removed with `sendSmsMfaCode()` and `removeSmsMfa(code)`.
+
+### Passkeys
+
+Java has no WebAuthn prompt of its own: hand `PasskeyChallenge.options()` to the platform's
+authenticator (in a browser `navigator.credentials.create` / `.get` with its `publicKey`) and
+send the credential's JSON back (any value Jackson can serialise, such as a `JsonNode`).
+
+```java
+PasskeyChallenge c = fox.startPasskeyRegistration();   // signed in
+Passkey p = fox.finishPasskeyRegistration(c.passkeyToken(), credentialJson, "Laptop");
+fox.listPasskeys(); fox.renamePasskey(p.id(), "Work"); fox.deletePasskey(p.id());
+
+PasskeyChallenge s = fox.startPasskeySignIn();         // no email typed
+fox.finishPasskeySignIn(s.passkeyToken(), credentialJson);
+
+// As the second factor of a sign-in whose factors() contain "passkey":
+PasskeyChallenge m = fox.startPasskeyMfa(mfaToken);
+fox.finishPasskeyMfa(mfaToken, m.passkeyToken(), credentialJson);
+```
+
+### Invitations
+
+An invited person opens your page with `?token=fit_...`:
+
+```java
+InvitationInfo info = fox.lookupInvitation(token);    // application, email, fields, password rule
+SignInResult r = fox.acceptInvitation(token, info.password().required() ? password : null, name, profile);
+```
+
+When `AppConfig.signUp().mode()` is `invitation_only`, hide the sign-up form.
+
+### Hosted pages
+
+Fox Login can host the sign-in, sign-up and reset pages. Use PKCE (S256) and a state:
+
+```java
+Pkce pkce = FoxLoginClient.createPkce();               // keep pkce.codeVerifier() and state server-side
+String url = fox.hostedSignInUrl("https://app.example/callback", state, pkce.codeChallenge(), "sign-in", "en");
+
+// On https://app.example/callback?code=...&state=...&fox_region=...
+SignInResult r = fox.handleHostedRedirect(currentUrl, state, pkce.codeVerifier(), "https://app.example/callback");
+
+String signOut = fox.hostedSignOutUrl("https://app.example/", null, null); // null without a session id
+```
+
+A different `state` throws `invalid_state` (400) before anything is sent; the code is exchanged
+at `POST /v1/client/hosted/token` on the region host named by `fox_region`.
+
+### Step-up before sensitive actions
+
+When your backend answers `step_up_required` (see below), the user confirms it is them and the
+request is sent again:
+
+```java
+StepUpResult up = fox.stepUp(password, null);          // or fox.stepUp(null, totpOrSmsCode)
+```
+
+The stored access token is replaced with a fresh one; the refresh token stays.
+
 ## Quick start — server (token verification)
 
 ```java
@@ -232,9 +323,42 @@ SessionClaims claims = verifier.verify(accessToken, VerifyOptions.builder()
 ```
 
 `TokenVerifier` fetches the JWKS from `https://api.foxlogin.app/.well-known/jwks.json` by
-default (override with `VerifyOptions.builder().jwksUrl(...)`), caches it for an hour, and
-refetches once if a token's `kid` isn't in the cached set. Only `alg: "EdDSA"` is accepted —
-everything else, including `"none"`, is rejected before any signature is ever examined.
+default (override with `VerifyOptions.builder().jwksUrl(...)`) and caches it for an hour; a
+token whose `kid` isn't in the cached set fetches it again, at most every 30 seconds. A JWKS that
+cannot be fetched throws `jwks_fetch_failed`.
+
+The key is picked by the token's `kid`, and the token's `alg` must be the algorithm of that key:
+`EdDSA` (Ed25519) or `ML-DSA-44` (FIPS 204, RFC 9964 `AKP` keys, verified with BouncyCastle).
+Everything else, including `"none"`, `HS256` and `RS256`, is refused before any signature is
+examined, as are tokens without a `kid` or with `crit`/`b64`. Then issuer, expiry and not-before
+(60 s leeway) and a non-empty subject are checked.
+
+Pin the application's algorithm, so a token signed with the other one is refused even though its
+key is in the key set (`Application.tokenAlg()` from the management API names it):
+
+```java
+SessionClaims claims = verifier.verify(accessToken, VerifyOptions.builder()
+        .applicationId("app_123")
+        .algorithm(VerificationKey.ML_DSA_44)   // or VerificationKey.EDDSA
+        .build());
+```
+
+Offline or in tests, pass keys instead of fetching them:
+`VerifyOptions.builder().verificationKeys(TokenVerifier.parseJwksKeys(jwksJson))` (both
+algorithms) or `.keys(Map.of(kid, ed25519PublicKey))`.
+
+Claims carry how the user authenticated: `amr()`, `authTime()`, `mfa()`, `mfaTime()`, `email()`,
+`emailVerified()` (empty / `null` / `false` in tokens from older servers). Before a sensitive
+action, demand a recent authentication:
+
+```java
+TokenVerifier.requireFreshAuth(claims, FreshAuthOptions.builder()
+        .maxAge(Duration.ofMinutes(5))   // signed in at most 5 minutes ago
+        .mfa(true)                       // with a second factor
+        .build());
+// throws FoxLoginException code "step_up_required" (403), getDetails().get("factor") "password" or "mfa":
+// send it to the client, which calls fox.stepUp(...) and retries.
+```
 
 ### Spring Boot: authenticating requests with a filter
 
@@ -316,6 +440,33 @@ Keep both keys on the server only. The management client is namespaced as
 | `admin.users().create(appId, email, country, name, labels, password, emailVerified)` | `POST /v1/applications/{appId}/users` |
 | `admin.users().get(appId, userId)` | `GET /v1/applications/{appId}/users/{userId}` |
 
+Also in 0.10:
+
+| Method | HTTP |
+|---|---|
+| `admin.users().batch(appId, ids)` | `POST /v1/applications/{appId}/users/batch` |
+| `admin.users().listPasskeys(appId, userId)` / `deletePasskey(appId, userId, passkeyId)` | `GET` / `DELETE /v1/applications/{appId}/users/{userId}/passkeys[/{id}]` |
+| `admin.invitations().create(appId, email, country, name, profile, options)` | `POST /v1/applications/{appId}/invitations` |
+| `admin.invitations().bulk(appId, emails, country, options)` | `POST /v1/applications/{appId}/invitations/bulk` |
+| `admin.invitations().list(appId, status, email, limit, cursor)` | `GET /v1/applications/{appId}/invitations` |
+| `admin.invitations().get` / `revoke` / `resend(appId, invitationId)` | `GET /invitations/{id}`, `POST …/revoke`, `POST …/resend` |
+| `admin.providers().list(appId)` / `get(appId, provider)` | `GET /v1/applications/{appId}/providers[/{provider}]` |
+| `admin.providers().update(appId, provider, ProviderUpdate)` | `PUT /v1/applications/{appId}/providers/{provider}` |
+
+```java
+admin.invitations().create("app_...", "a@b.com", "TR", null, null,
+        InvitationOptions.builder().redirectUrl("https://app.example/invite").expiresInDays(14).build());
+
+admin.providers().update("app_...", "github", ProviderUpdate.builder()
+        .enabled(true).mode("custom")
+        .clientId(System.getenv("GITHUB_CLIENT_ID"))
+        .clientSecret(System.getenv("GITHUB_CLIENT_SECRET"))
+        .build());
+```
+
+Provider secrets are write-only: they are never returned (`SocialProvider.secretSet()` says
+whether one is stored).
+
 A duplicate email on `users().create` throws `FoxLoginException` with code `email_exists` and
 `getDetails().get("user_id")` set to the existing user's id.
 
@@ -325,7 +476,8 @@ Every failed call throws `FoxLoginException` (unchecked), with:
 
 - `getStatus()` — HTTP status, or `0` for a network/local failure.
 - `getCode()` — stable machine-readable code (e.g. `invalid_refresh_token`, `rate_limited`,
-  `email_exists`, `invalid_token`, `wrong_application`, `network_error`).
+  `email_exists`, `invalid_token`, `wrong_application`, `jwks_fetch_failed`,
+  `step_up_required`, `network_error`).
 - `isRetryable()`, `getRetryAfter()` (seconds, from `Retry-After`), `getRegion()`, `getDetails()`.
 
 ## Building
@@ -334,10 +486,12 @@ Every failed call throws `FoxLoginException` (unchecked), with:
 mvn -q -B test
 ```
 
+The tests run offline: local HTTP servers stand in for Fox Login, and keys are generated in
+the test (plus the RFC 9964 ML-DSA-44 example as a fixture).
+
 ## SDK contract
 
-This SDK implements the client parts of [Fox Login's cross-SDK contract](SDK-SPEC.md) at
-version 0.3 (two-factor sign-in).
+This SDK implements [Fox Login's cross-SDK contract](SDK-SPEC.md) at version 0.10.
 
 ## License
 
