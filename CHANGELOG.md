@@ -51,6 +51,20 @@ Management API:
 - `invitations()`: `create`, `bulk`, `list`, `get`, `revoke`, `resend` (`InvitationOptions`).
 - `providers()`: `list`, `get`, `update` (`ProviderUpdate`; secrets are write-only).
 - `Application.tokenAlg()`.
+### Labels are a string or a list of strings (breaking)
+
+- New sealed interface `LabelValue` (`LabelValue.Single(value)` / `LabelValue.Multiple(values)`;
+  `values()`, `asString()`, `isList()`, `contains(...)`, `LabelValue.of(...)`,
+  `LabelValue.mapOf(...)`).
+- **Breaking:** `User.labels()`, `InvitationInfo.labels()`, `UserInvitation.labels()`,
+  `SessionClaims.labels()` and `InvitationOptions.labels()` return `Map<String, LabelValue>`
+  (they returned `Map<String, String>`), and the constructors of those records take it. Before,
+  a user, an invitation or a token with a list-valued label (a label group with
+  `selection: multiple`) failed to decode. Migration: `labels().get("store").asString()` where
+  the code read `labels().get("store")`.
+- Not breaking: `users().create(...)` and `InvitationOptions.Builder.labels(...)` take
+  `Map<String, ?>`; a value is a string, a list of strings or a `LabelValue`, so a
+  `Map<String, String>` still compiles. Another value type throws `IllegalArgumentException`.
 
 ## 0.9.0 — 2026-12-04
 

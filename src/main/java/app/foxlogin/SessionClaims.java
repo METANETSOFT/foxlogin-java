@@ -27,7 +27,7 @@ public record SessionClaims(
         String rgn,
         String app,
         String sid,
-        Map<String, String> labels,
+        Map<String, LabelValue> labels,
         long iat,
         long exp,
         List<String> amr,
@@ -42,7 +42,7 @@ public record SessionClaims(
     }
 
     /** Claims without the authentication facts (the shape before 0.10.0). */
-    public SessionClaims(String iss, String sub, String rgn, String app, String sid, Map<String, String> labels,
+    public SessionClaims(String iss, String sub, String rgn, String app, String sid, Map<String, LabelValue> labels,
             long iat, long exp) {
         this(iss, sub, rgn, app, sid, labels, iat, exp, List.of(), null, false, null, null, null);
     }

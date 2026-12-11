@@ -17,7 +17,7 @@ public record UserInvitation(
         String email,
         String country,
         String name,
-        Map<String, String> labels,
+        Map<String, LabelValue> labels,
         Map<String, Object> profile,
         @JsonProperty("redirect_url") String redirectUrl,
         @JsonProperty("inviter_name") String inviterName,

@@ -180,13 +180,19 @@ public final class FoxLoginAdmin {
         private Users() {
         }
 
-        public User create(String appId, String email, String country, String name, Map<String, String> labels,
+        /**
+         * Creates a user. Each value of {@code labels} is a string, a list of strings or a
+         * {@link LabelValue}; {@code null} means no labels.
+         *
+         * @throws IllegalArgumentException when a label value is none of these
+         */
+        public User create(String appId, String email, String country, String name, Map<String, ?> labels,
                 String password, boolean emailVerified) {
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("email", email);
             body.put("country", country);
             body.put("name", name);
-            body.put("labels", labels != null ? labels : Map.of());
+            body.put("labels", labels != null ? LabelValue.mapOf(labels) : Map.of());
             body.put("password", password);
             body.put("email_verified", emailVerified);
             return call("POST", "/applications/" + encode(appId) + "/users", body, User.class);

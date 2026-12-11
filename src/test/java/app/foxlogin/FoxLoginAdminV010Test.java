@@ -129,7 +129,7 @@ class FoxLoginAdminV010Test {
                     InvitationOptions.builder().labels(Map.of("plan", "pro")).redirectUrl("https://app.example/invite")
                             .expiresInDays(14).inviterName("Mehmet").build());
             assertEquals("inv_1", created.id());
-            assertEquals(Map.of("plan", "pro"), created.labels());
+            assertEquals(Map.of("plan", LabelValue.of("pro")), created.labels());
             JsonNode sent = body(server.calls().get(4));
             assertEquals("TR", sent.get("country").asText());
             assertEquals("ada", sent.get("profile").get("username").asText());

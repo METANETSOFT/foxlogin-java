@@ -8,7 +8,7 @@ import java.util.Map;
  */
 public final class InvitationOptions {
 
-    private final Map<String, String> labels;
+    private final Map<String, LabelValue> labels;
     private final String redirectUrl;
     private final Integer expiresInDays;
     private final String inviterName;
@@ -29,7 +29,7 @@ public final class InvitationOptions {
     }
 
     /** Labels the account gets when the invitation is accepted. */
-    public Map<String, String> labels() {
+    public Map<String, LabelValue> labels() {
         return labels;
     }
 
@@ -65,13 +65,20 @@ public final class InvitationOptions {
 
     /** Builder for {@link InvitationOptions}. */
     public static final class Builder {
-        private Map<String, String> labels;
+        private Map<String, LabelValue> labels;
         private String redirectUrl;
         private Integer expiresInDays;
         private String inviterName;
 
-        public Builder labels(Map<String, String> labels) {
-            this.labels = labels;
+        /**
+         * Labels the account gets. Each value is a string, a list of strings or a
+         * {@link LabelValue}: {@code Map.of("store", "kadikoy")} and
+         * {@code Map.of("roles", List.of("owner", "staff"))} both work.
+         *
+         * @throws IllegalArgumentException when a value is none of these
+         */
+        public Builder labels(Map<String, ?> labels) {
+            this.labels = LabelValue.mapOf(labels);
             return this;
         }
 

@@ -21,7 +21,7 @@ public record InvitationInfo(
         String name,
         Map<String, Object> profile,
         @JsonProperty("inviter_name") String inviterName,
-        Map<String, String> labels,
+        Map<String, LabelValue> labels,
         @JsonProperty("redirect_url") String redirectUrl,
         @JsonProperty("expires_at") String expiresAt,
         Password password,
