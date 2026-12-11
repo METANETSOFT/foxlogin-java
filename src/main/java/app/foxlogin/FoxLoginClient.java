@@ -9,6 +9,7 @@ import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -54,6 +55,8 @@ public final class FoxLoginClient {
     private final ReentrantLock refreshLock = new ReentrantLock();
     /** Region (upper-case) -> host overrides from {@link Builder#regionHosts(Map)}. */
     private final Map<String, String> hostOverrides;
+    /** The region of the publishable key ({@code EU} for {@code pk_live_eu_…}). */
+    private final String entryRegion;
     /** Email (trimmed, lower-case) -> host of its region, from sign-up or {@code locate}. */
     private final Map<String, String> emailHosts = new ConcurrentHashMap<>();
     /** MFA token -> host that issued it. */
@@ -144,6 +147,8 @@ public final class FoxLoginClient {
             overrides.putIfAbsent(regionFromPublishableKey(b.publishableKey).toUpperCase(Locale.ROOT), this.baseUrl);
         }
         this.hostOverrides = Map.copyOf(overrides);
+        Matcher entry = Pattern.compile("^pk_(?:live|test)_([a-z]{2})_").matcher(publishableKey);
+        this.entryRegion = entry.find() ? entry.group(1).toUpperCase(Locale.ROOT) : "";
         loadSession();
     }
 
@@ -268,18 +273,123 @@ public final class FoxLoginClient {
         return host;
     }
 
-    /** Host of the session's region: stored with the session, else derived from the user's region. */
+    /**
+     * Host of the region the signed-in account lives in: every call after sign-in (refresh,
+     * sign-out, profile, password, sessions, MFA, step-up, passkeys, SMS) goes there, whichever
+     * host the sign-in went to. A host learned from {@code 409 wrong_region} wins. The entry host
+     * when signed out.
+     */
     private String sessionHost(StoredSession s) {
         if (s == null) {
             return baseUrl;
         }
-        if (s.host() != null) {
+        if (s.host() != null && s.hostRegion() != null) {
             return s.host();
         }
-        if (s.user() != null && s.user().region() != null) {
-            return hostOf(s.user().region());
+        String region = accountRegion(s);
+        if (region == null) {
+            return s.host() != null ? s.host() : baseUrl;
         }
-        return baseUrl;
+        String override = hostOverrides.get(region);
+        if (override != null) {
+            return override;
+        }
+        // The entry region's host is baseUrl (tests and self-hosting may override it).
+        if (region.equals(entryRegion)) {
+            return baseUrl;
+        }
+        return hostOf(region);
+    }
+
+    /**
+     * The host of the region the signed-in user's account lives in (the entry host when signed
+     * out). For your own calls to the end-user API with {@link #getToken()}.
+     */
+    public String accountHost() {
+        return sessionHost(session);
+    }
+
+    private static final Pattern USER_REGION_PATTERN = Pattern.compile("^usr_([a-z]{2})_");
+
+    /**
+     * The region the signed-in account lives in: the user's {@code region}, else the {@code rgn}
+     * claim of the access token, else the region in the user id ({@code usr_tr_…}). {@code null}
+     * when none names one.
+     */
+    private String accountRegion(StoredSession s) {
+        User u = s.user();
+        if (u != null && u.region() != null && !u.region().isBlank()) {
+            return u.region().toUpperCase(Locale.ROOT);
+        }
+        String rgn = rgnOfToken(s.accessToken());
+        if (rgn != null) {
+            return rgn;
+        }
+        Matcher m = USER_REGION_PATTERN.matcher(u != null && u.id() != null ? u.id() : "");
+        return m.find() ? m.group(1).toUpperCase(Locale.ROOT) : null;
+    }
+
+    /** The {@code rgn} claim of a JWT (read, not verified); {@code null} when it has none. */
+    private String rgnOfToken(String token) {
+        if (token == null) {
+            return null;
+        }
+        String[] parts = token.split("\\.");
+        if (parts.length < 2) {
+            return null;
+        }
+        try {
+            String payload = parts[1].replace("=", "");
+            com.fasterxml.jackson.databind.JsonNode claims = mapper.readTree(Base64.getUrlDecoder().decode(payload));
+            com.fasterxml.jackson.databind.JsonNode rgn = claims != null ? claims.get("rgn") : null;
+            return rgn != null && rgn.isTextual() && !rgn.asText().isBlank() ? rgn.asText().toUpperCase(Locale.ROOT) : null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /**
+     * A call after sign-in at the account's host ({@code token} {@code null} sends no
+     * Authorization); follows one {@code 409 wrong_region} and remembers the host it names.
+     */
+    private <T> T atAccountHost(String method, String path, Object body, String token, Class<T> type) {
+        try {
+            return sendTo(sessionHost(session), method, path, body, token, type);
+        } catch (FoxLoginException e) {
+            String next = wrongRegionHost(e);
+            if (next == null) {
+                throw e;
+            }
+            Object region = e.getDetails().get("region");
+            String r = region != null ? region.toString().toUpperCase(Locale.ROOT) : "";
+            StoredSession s = session;
+            if (s != null) {
+                persist(new StoredSession(next, s.user(), s.refreshToken(), s.accessToken(), s.expiresAtMillis(),
+                        s.sessionId(), r.isEmpty() ? "?" : r));
+            }
+            return sendTo(next, method, path, body, token, type);
+        }
+    }
+
+    private <T> T sendTo(String host, String method, String path, Object body, String token, Class<T> type) {
+        try {
+            HttpRequest.Builder request = HttpRequest.newBuilder()
+                    .uri(URI.create(host + path))
+                    .header("X-Fox-Publishable-Key", publishableKey)
+                    .header("Accept", "application/json");
+            if (token != null) {
+                request.header("Authorization", "Bearer " + token);
+            }
+            if (body != null) {
+                request.header("Content-Type", "application/json")
+                        .method(method, HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body)));
+            } else {
+                request.method(method, HttpRequest.BodyPublishers.noBody());
+            }
+            return HttpSupport.send(httpClient, mapper, request.build(), type);
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            throw new RuntimeException(e);
+        }
     }
 
     private void loadSession() {
@@ -319,16 +429,20 @@ public final class FoxLoginClient {
         }
     }
 
-    /** Stores a session; {@code host} {@code null} keeps the current session's host. */
+    /**
+     * Stores a session; {@code host} {@code null} keeps the current session's host. A new sign-in
+     * ({@code host} given) drops a host learned from {@code wrong_region}.
+     */
     private void saveSession(User user, TokenPair tokenPair, String host) {
         long expiresAt = System.currentTimeMillis() + tokenPair.expiresIn() * 1000L;
         StoredSession current = session;
         String h = host != null ? host : (current != null ? current.host() : null);
+        String hostRegion = host == null && current != null ? current.hostRegion() : null;
         // A token pair without a session id (older servers) keeps the id the session had.
         String sessionId = tokenPair.sessionId() != null && !tokenPair.sessionId().isEmpty()
                 ? tokenPair.sessionId()
                 : (current != null ? current.sessionId() : null);
-        persist(new StoredSession(h, user, tokenPair.refreshToken(), tokenPair.accessToken(), expiresAt, sessionId));
+        persist(new StoredSession(h, user, tokenPair.refreshToken(), tokenPair.accessToken(), expiresAt, sessionId, hostRegion));
     }
 
     private void persist(StoredSession s) {
@@ -346,7 +460,8 @@ public final class FoxLoginClient {
         if (s == null) {
             return;
         }
-        persist(new StoredSession(s.host(), user, s.refreshToken(), s.accessToken(), s.expiresAtMillis(), s.sessionId()));
+        persist(new StoredSession(s.host(), user, s.refreshToken(), s.accessToken(), s.expiresAtMillis(), s.sessionId(),
+                s.hostRegion()));
     }
 
     private void clearSession() {
@@ -551,22 +666,7 @@ public final class FoxLoginClient {
         if (token == null) {
             throw new FoxLoginException(401, "signed_out", "Sign in first.");
         }
-        HttpRequest.BodyPublisher publisher;
-        try {
-            publisher = body == null ? HttpRequest.BodyPublishers.noBody()
-                    : HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body));
-        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
-            throw new RuntimeException(e);
-        }
-        HttpRequest.Builder request = HttpRequest.newBuilder()
-                .uri(URI.create(sessionHost(session) + "/v1/client/profile"))
-                .header("Authorization", "Bearer " + token)
-                .header("Accept", "application/json")
-                .method(method, publisher);
-        if (body != null) {
-            request.header("Content-Type", "application/json");
-        }
-        User user = HttpSupport.send(httpClient, mapper, request.build(), User.class);
+        User user = atAccountHost(method, "/v1/client/profile", body, token, User.class);
         updateStoredUser(user);
         return user;
     }
@@ -828,19 +928,7 @@ public final class FoxLoginClient {
         if (token == null) {
             throw new FoxLoginException(401, "signed_out", "Sign in first.");
         }
-        try {
-            HttpRequest request = HttpRequest.newBuilder()
-                    .uri(URI.create(sessionHost(session) + path))
-                    .header("X-Fox-Publishable-Key", publishableKey)
-                    .header("Authorization", "Bearer " + token)
-                    .header("Accept", "application/json")
-                    .header("Content-Type", "application/json")
-                    .method("POST", HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body)))
-                    .build();
-            return HttpSupport.send(httpClient, mapper, request, type);
-        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
-            throw new RuntimeException(e);
-        }
+        return atAccountHost("POST", path, body, token, type);
     }
 
     /**
@@ -952,7 +1040,7 @@ public final class FoxLoginClient {
         }
         try {
             Map<String, Object> body = Map.of("refresh_token", s.refreshToken());
-            TokenPair t = post("/v1/client/token", body, TokenPair.class, sessionHost(s));
+            TokenPair t = atAccountHost("POST", "/v1/client/token", body, null, TokenPair.class);
             saveSession(s.user(), t, null);
             return t.accessToken();
         } catch (FoxLoginException e) {
@@ -1036,22 +1124,7 @@ public final class FoxLoginClient {
         if (token == null) {
             throw new FoxLoginException(401, "signed_out", "Sign in first.");
         }
-        try {
-            HttpRequest.Builder request = HttpRequest.newBuilder()
-                    .uri(URI.create(sessionHost(session) + path))
-                    .header("X-Fox-Publishable-Key", publishableKey)
-                    .header("Authorization", "Bearer " + token)
-                    .header("Accept", "application/json");
-            if (body != null) {
-                request.header("Content-Type", "application/json")
-                        .method(method, HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body)));
-            } else {
-                request.method(method, HttpRequest.BodyPublishers.noBody());
-            }
-            return HttpSupport.send(httpClient, mapper, request.build(), type);
-        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
-            throw new RuntimeException(e);
-        }
+        return atAccountHost(method, path, body, token, type);
     }
 
     private static String buildUrl(String base, List<String[]> query) {
@@ -1164,7 +1237,7 @@ public final class FoxLoginClient {
             if (s != null) {
                 String sessionId = r.sessionId() != null && !r.sessionId().isEmpty() ? r.sessionId() : s.sessionId();
                 persist(new StoredSession(s.host(), s.user(), s.refreshToken(), r.accessToken(),
-                        System.currentTimeMillis() + r.expiresIn() * 1000L, sessionId));
+                        System.currentTimeMillis() + r.expiresIn() * 1000L, sessionId, s.hostRegion()));
             }
         }
         return new StepUpResult(r.authTime(), r.amr(), r.mfa());
@@ -1536,8 +1609,13 @@ public final class FoxLoginClient {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
+    /**
+     * {@code host}: a host a region named for this account with {@code 409 wrong_region}
+     * ({@code hostRegion} is set then). Without {@code hostRegion} it is the host the sign-in went
+     * to, kept by older versions and not used: calls after sign-in go to the account's region.
+     */
     record StoredSession(String host, User user, String refreshToken, String accessToken, long expiresAtMillis,
-            String sessionId) {
+            String sessionId, String hostRegion) {
     }
 
     /** {@code POST /v1/client/locate}: the region (and its host) where an address signs in. */

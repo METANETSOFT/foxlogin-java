@@ -95,7 +95,7 @@ rotate, so two parallel refreshes would otherwise look like reuse and end the se
 You never pick a region. Each user is stored in the region of the country they choose at
 sign-up (Türkiye -> TR, every other country -> EU), and the SDK sends every call to the right
 place: sign-up to the country's region, sign-in and codes to the region that has the address,
-session calls (refresh, sign-out, 2FA, profile) to the user's region. Your code is the same for
+every call after sign-in (refresh, sign-out, profile, 2FA, step-up, passkeys, SMS) to the region the account lives in (`accountHost()` names its host). Your code is the same for
 every user. `fox.regionForCountry("TR")` tells you the region; for tests or self-hosting,
 override hosts with `.regionHosts(Map.of("EU", "http://localhost:8081", "TR", "http://localhost:8082"))`.
 
