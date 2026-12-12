@@ -5,10 +5,8 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.net.URI;
-import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
-import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -38,6 +36,8 @@ public final class FoxLoginAdmin {
     private final Users users = new Users();
     private final Invitations invitations = new Invitations();
     private final Providers providers = new Providers();
+    /** Where the Management API is and which path each operation has. */
+    private final Discovery discovery;
 
     /**
      * @param apiKey a secret key ({@code sk_live_…}) or an organization API key ({@code fk_live_…})
@@ -56,6 +56,10 @@ public final class FoxLoginAdmin {
      *     {@code sk_} nor {@code fk_}
      */
     public FoxLoginAdmin(String apiKey, String baseUrl, HttpClient httpClient) {
+        this(apiKey, baseUrl, httpClient, null, null);
+    }
+
+    private FoxLoginAdmin(String apiKey, String baseUrl, HttpClient httpClient, String discoveryUrl, List<String> allowedHosts) {
         if (apiKey == null || !(apiKey.startsWith("sk_") || apiKey.startsWith("fk_"))) {
             throw new FoxLoginException(0, "invalid_api_key",
                     "Use a secret key (sk_live_…) or an organization API key (fk_live_…).",
@@ -65,6 +69,16 @@ public final class FoxLoginAdmin {
         String resolved = baseUrl != null ? baseUrl : TokenVerifier.ISSUER;
         this.baseUrl = resolved.endsWith("/") ? resolved.substring(0, resolved.length() - 1) : resolved;
         this.httpClient = httpClient != null ? httpClient : HttpClient.newHttpClient();
+        List<String> trusted = new java.util.ArrayList<>();
+        if (baseUrl != null) {
+            trusted.add(this.baseUrl);
+        }
+        if (discoveryUrl != null) {
+            trusted.add(discoveryUrl);
+        }
+        this.discovery = new Discovery(Discovery.documentUrl(discoveryUrl != null ? discoveryUrl : this.baseUrl),
+                this.httpClient, mapper, new HostPolicy(allowedHosts, trusted), null, BuiltinOperations.MANAGEMENT,
+                TokenVerifier.ISSUER);
     }
 
     /** Starts a builder with a secret key ({@code sk_live_…}) or an organization API key ({@code fk_live_…}). */
@@ -77,6 +91,8 @@ public final class FoxLoginAdmin {
         private final String apiKey;
         private String baseUrl;
         private HttpClient httpClient;
+        private String discoveryUrl;
+        private List<String> allowedHosts;
 
         private Builder(String apiKey) {
             this.apiKey = apiKey;
@@ -92,8 +108,27 @@ public final class FoxLoginAdmin {
             return this;
         }
 
+        /**
+         * Where to read the discovery document from: a host ({@code /.well-known/foxlogin-configuration}
+         * is added) or the document's full URL. Default: the Management API host. Its host is
+         * trusted for the host check.
+         */
+        public Builder discoveryUrl(String discoveryUrl) {
+            this.discoveryUrl = discoveryUrl;
+            return this;
+        }
+
+        /**
+         * Hosts a discovery document may name besides {@code foxlogin.app} and its subdomains
+         * (self-hosting, tests): {@code "auth.example.com"} or {@code "http://localhost"}.
+         */
+        public Builder allowedHosts(List<String> allowedHosts) {
+            this.allowedHosts = allowedHosts;
+            return this;
+        }
+
         public FoxLoginAdmin build() {
-            return new FoxLoginAdmin(apiKey, baseUrl, httpClient);
+            return new FoxLoginAdmin(apiKey, baseUrl, httpClient, discoveryUrl, allowedHosts);
         }
     }
 
@@ -113,10 +148,6 @@ public final class FoxLoginAdmin {
         return providers;
     }
 
-    private static String app(String appId, String rest) {
-        return "/applications/" + encode(appId) + rest;
-    }
-
     private static <T> T orThrowEmpty(T value) {
         if (value == null) {
             throw new FoxLoginException(0, "empty_response", "The server returned an empty response.");
@@ -124,10 +155,60 @@ public final class FoxLoginAdmin {
         return value;
     }
 
-    private <T> T call(String method, String path, Object body, Class<T> type) {
+    /**
+     * Calls any operation of the Management API by its {@code operationId} (see the discovery
+     * document), also one newer than this SDK, with the key as Bearer token. Errors are
+     * {@link FoxLoginException}s like the typed methods'.
+     *
+     * @param operation an {@code operationId}, e.g. {@code webhooks.list}
+     * @param params    path parameters ({@code {name}} placeholders), or {@code null}
+     * @param query     query parameters, or {@code null}
+     * @param body      a JSON-serializable body, or {@code null}
+     * @return the decoded JSON answer (maps, lists, strings, numbers, booleans), {@code null} when empty
+     * @throws FoxLoginException {@code unknown_operation}, {@code operation_not_callable} (not a
+     *     Management API operation) or {@code invalid_request} (missing path parameter)
+     */
+    public Object request(String operation, Map<String, ?> params, Map<String, ?> query, Object body) {
+        return call(operation, params, query, body, Object.class);
+    }
+
+    /** {@link #request(String, Map, Map, Object)} without query and body. */
+    public Object request(String operation, Map<String, ?> params) {
+        return request(operation, params, null, null);
+    }
+
+    /**
+     * The discovery document in use (fetching it on first use), or {@code null} while the built-in
+     * defaults are used because none could be fetched.
+     */
+    public DiscoveryDocument discoveryDocument() {
+        return discovery.current();
+    }
+
+    /** Fetches the discovery document now. Returns whether a usable copy is held afterwards. */
+    public boolean refreshDiscovery() {
+        return discovery.refresh();
+    }
+
+    /** For tests: the discovery engine. */
+    Discovery discovery() {
+        return discovery;
+    }
+
+    private <T> T call(String operation, Map<String, ?> params, Object body, Class<T> type) {
+        return call(operation, params, null, body, type);
+    }
+
+    private <T> T call(String operation, Map<String, ?> params, Map<String, ?> query, Object body, Class<T> type) {
+        Discovery.Resolved op = discovery.resolve(operation, params, query);
+        if (!"management".equals(op.server())) {
+            throw FoxLoginClient.notCallable(op);
+        }
+        String host = discovery.managementApi();
+        String method = op.method();
         try {
             HttpRequest.Builder requestBuilder = HttpRequest.newBuilder()
-                    .uri(URI.create(baseUrl + "/v1" + path))
+                    .uri(URI.create((host != null ? host : baseUrl) + op.path()))
                     .header("Authorization", "Bearer " + apiKey)
                     .header("Accept", "application/json");
             if (body != null) {
@@ -141,10 +222,6 @@ public final class FoxLoginAdmin {
         } catch (JsonProcessingException e) {
             throw new RuntimeException(e);
         }
-    }
-
-    private static String encode(String s) {
-        return URLEncoder.encode(s, StandardCharsets.UTF_8).replace("+", "%20");
     }
 
     /** {@code admin.applications().create(...)} / {@code list()} / {@code get(appId)}. */
@@ -161,16 +238,16 @@ public final class FoxLoginAdmin {
             body.put("sector", sector);
             body.put("user_countries", userCountries != null ? userCountries : List.of());
             body.put("country_restriction", countryRestriction);
-            return call("POST", "/applications", body, Application.class);
+            return call("applications.create", null, body, Application.class);
         }
 
         public List<Application> list() {
-            ApplicationsList result = call("GET", "/applications", null, ApplicationsList.class);
+            ApplicationsList result = call("applications.list", null, null, ApplicationsList.class);
             return result != null ? result.data() : List.of();
         }
 
         public Application get(String appId) {
-            return call("GET", "/applications/" + encode(appId), null, Application.class);
+            return call("applications.get", Discovery.params("app_id", appId), null, Application.class);
         }
     }
 
@@ -195,11 +272,11 @@ public final class FoxLoginAdmin {
             body.put("labels", labels != null ? LabelValue.mapOf(labels) : Map.of());
             body.put("password", password);
             body.put("email_verified", emailVerified);
-            return call("POST", "/applications/" + encode(appId) + "/users", body, User.class);
+            return call("users.create", Discovery.params("app_id", appId), body, User.class);
         }
 
         public User get(String appId, String userId) {
-            return call("GET", "/applications/" + encode(appId) + "/users/" + encode(userId), null, User.class);
+            return call("users.get", Discovery.params("app_id", appId, "user_id", userId), null, User.class);
         }
 
         /**
@@ -208,18 +285,18 @@ public final class FoxLoginAdmin {
          * true when a region could not be asked.
          */
         public UserBatch batch(String appId, List<String> ids) {
-            return orThrowEmpty(call("POST", app(appId, "/users/batch"), Map.of("ids", List.copyOf(ids)), UserBatch.class));
+            return orThrowEmpty(call("users.batch", Discovery.params("app_id", appId), Map.of("ids", List.copyOf(ids)), UserBatch.class));
         }
 
         /** The passkeys of a user. */
         public List<Passkey> listPasskeys(String appId, String userId) {
-            PasskeyList list = call("GET", app(appId, "/users/" + encode(userId) + "/passkeys"), null, PasskeyList.class);
+            PasskeyList list = call("users.passkeys.list", Discovery.params("app_id", appId, "user_id", userId), null, PasskeyList.class);
             return list != null && list.data() != null ? list.data() : List.of();
         }
 
         /** Removes a passkey of a user. */
         public void deletePasskey(String appId, String userId, String passkeyId) {
-            call("DELETE", app(appId, "/users/" + encode(userId) + "/passkeys/" + encode(passkeyId)), null, Void.class);
+            call("users.passkeys.delete", Discovery.params("app_id", appId, "user_id", userId, "passkey_id", passkeyId), null, Void.class);
         }
     }
 
@@ -252,7 +329,7 @@ public final class FoxLoginAdmin {
             if (options != null) {
                 options.putInto(body);
             }
-            return orThrowEmpty(call("POST", app(appId, "/invitations"), body, UserInvitation.class));
+            return orThrowEmpty(call("invitations.create", Discovery.params("app_id", appId), body, UserInvitation.class));
         }
 
         /**
@@ -266,7 +343,7 @@ public final class FoxLoginAdmin {
             if (options != null) {
                 options.putInto(body);
             }
-            return orThrowEmpty(call("POST", app(appId, "/invitations/bulk"), body, BulkInvitationsResult.class));
+            return orThrowEmpty(call("invitations.create_bulk", Discovery.params("app_id", appId), body, BulkInvitationsResult.class));
         }
 
         /**
@@ -276,12 +353,12 @@ public final class FoxLoginAdmin {
          * may be {@code null}.
          */
         public InvitationList list(String appId, String status, String email, Integer limit, String cursor) {
-            StringBuilder query = new StringBuilder();
-            appendQuery(query, "status", status);
-            appendQuery(query, "email", email);
-            appendQuery(query, "limit", limit != null ? limit.toString() : null);
-            appendQuery(query, "cursor", cursor);
-            return orThrowEmpty(call("GET", app(appId, "/invitations") + query, null, InvitationList.class));
+            Map<String, Object> query = new LinkedHashMap<>();
+            query.put("status", status);
+            query.put("email", email);
+            query.put("limit", limit);
+            query.put("cursor", cursor);
+            return orThrowEmpty(call("invitations.list", Discovery.params("app_id", appId), query, null, InvitationList.class));
         }
 
         /** The first page of all invitations. */
@@ -289,26 +366,20 @@ public final class FoxLoginAdmin {
             return list(appId, null, null, null, null);
         }
 
-        private void appendQuery(StringBuilder query, String name, String value) {
-            if (value != null) {
-                query.append(query.length() == 0 ? '?' : '&').append(name).append('=').append(encode(value));
-            }
-        }
-
         /** Fetches one invitation. */
         public UserInvitation get(String appId, String invitationId) {
-            return orThrowEmpty(call("GET", app(appId, "/invitations/" + encode(invitationId)), null, UserInvitation.class));
+            return orThrowEmpty(call("invitations.get", Discovery.params("app_id", appId, "invitation_id", invitationId), null, UserInvitation.class));
         }
 
         /** Revokes a pending invitation: its link stops working. */
         public UserInvitation revoke(String appId, String invitationId) {
-            return orThrowEmpty(call("POST", app(appId, "/invitations/" + encode(invitationId) + "/revoke"), null,
+            return orThrowEmpty(call("invitations.revoke", Discovery.params("app_id", appId, "invitation_id", invitationId), null,
                     UserInvitation.class));
         }
 
         /** Sends the invitation email again. */
         public UserInvitation resend(String appId, String invitationId) {
-            return orThrowEmpty(call("POST", app(appId, "/invitations/" + encode(invitationId) + "/resend"), null,
+            return orThrowEmpty(call("invitations.resend", Discovery.params("app_id", appId, "invitation_id", invitationId), null,
                     UserInvitation.class));
         }
     }
@@ -321,13 +392,13 @@ public final class FoxLoginAdmin {
 
         /** Every provider of the application and its state. */
         public List<SocialProvider> list(String appId) {
-            SocialProviderList list = call("GET", app(appId, "/providers"), null, SocialProviderList.class);
+            SocialProviderList list = call("applications.providers.list", Discovery.params("app_id", appId), null, SocialProviderList.class);
             return list != null && list.data() != null ? list.data() : List.of();
         }
 
         /** One provider: {@code google}, {@code microsoft}, {@code github} or {@code apple}. */
         public SocialProvider get(String appId, String provider) {
-            return orThrowEmpty(call("GET", app(appId, "/providers/" + encode(provider)), null, SocialProvider.class));
+            return orThrowEmpty(call("applications.providers.get", Discovery.params("app_id", appId, "provider", provider), null, SocialProvider.class));
         }
 
         /**
@@ -336,7 +407,7 @@ public final class FoxLoginAdmin {
          * returned.
          */
         public SocialProvider update(String appId, String provider, ProviderUpdate update) {
-            return orThrowEmpty(call("PUT", app(appId, "/providers/" + encode(provider)), update.toBody(),
+            return orThrowEmpty(call("applications.providers.set", Discovery.params("app_id", appId, "provider", provider), update.toBody(),
                     SocialProvider.class));
         }
     }
