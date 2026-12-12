@@ -78,8 +78,14 @@ final class TestHttpServer implements AutoCloseable {
         return "http://127.0.0.1:" + server.getAddress().getPort();
     }
 
+    /**
+     * The calls made to the API, in order. Fetches of the discovery document
+     * ({@code /.well-known/foxlogin-configuration}), which every client makes on first use since
+     * SDK contract 0.11, are left out so call positions stay those of the API calls; count them
+     * with {@link #countCallsTo(String)}.
+     */
     List<RecordedCall> calls() {
-        return new ArrayList<>(calls);
+        return calls.stream().filter(c -> !c.path().equals("/.well-known/foxlogin-configuration")).toList();
     }
 
     long countCallsTo(String path) {
