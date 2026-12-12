@@ -23,6 +23,7 @@ import java.util.Base64;
 import java.util.Collections;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -30,8 +31,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * Server-side verification of Fox Login session tokens. Mirrors the TypeScript reference SDK's
  * {@code verifyToken} ({@code server.ts}).
  *
- * <p>The key is chosen by the token's {@code kid} from the Fox Login key set (cached for an hour;
- * an unknown {@code kid} fetches it again, at most every 30 seconds), and the token is refused
+ * <p>The key is chosen by the token's {@code kid} from the key sets the deployment's discovery
+ * document lists ({@code jwks_uris}; each cached for an hour; an unknown {@code kid} refreshes the
+ * document and fetches the sets again, at most every 30 seconds), and the token is refused
  * unless its {@code alg} is the algorithm that key was published with: EdDSA (Ed25519, checked
  * with the JDK) or ML-DSA-44 (FIPS 204, RFC 9964, checked with BouncyCastle) for applications
  * whose {@code token_alg} says so. A token cannot choose its own algorithm; {@code none},
@@ -41,10 +43,12 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class TokenVerifier {
 
-    /** The only issuer Fox Login tokens are accepted from. */
+    /**
+     * The built-in issuer: tokens must carry the discovery document's {@code issuer} (this value
+     * in production), or {@link VerifyOptions#issuer()} when set.
+     */
     public static final String ISSUER = "https://api.foxlogin.app";
 
-    private static final String DEFAULT_JWKS_URL = ISSUER + "/.well-known/jwks.json";
     private static final long CACHE_TTL_MILLIS = 60 * 60 * 1000L;
     private static final long UNKNOWN_KID_COOLDOWN_MILLIS = 30 * 1000L;
     private static final long LEEWAY_SECONDS = 60L;
@@ -58,6 +62,8 @@ public final class TokenVerifier {
 
     private final HttpClient httpClient;
     private final Map<String, CachedKeys> cache = new ConcurrentHashMap<>();
+    /** Discovery documents by document URL and host policy. */
+    private final Map<String, Discovery> discoveries = new ConcurrentHashMap<>();
 
     public TokenVerifier() {
         this(HttpClient.newHttpClient());
@@ -103,7 +109,8 @@ public final class TokenVerifier {
             throw invalidToken("The application's tokens are signed with " + pinned + "; this token uses " + alg + ".");
         }
 
-        VerificationKey key = findKey(kid, opts);
+        Discovery discovery = usesDiscovery(opts) ? discovery(opts) : null;
+        VerificationKey key = findKey(kid, opts, discovery);
         if (!key.algorithm().equals(alg)) {
             throw invalidToken("The token's algorithm is not the algorithm of its key.");
         }
@@ -118,7 +125,11 @@ public final class TokenVerifier {
         }
 
         JsonNode payload = parseObject(parts[1], "payload");
-        checkRegisteredClaims(payload);
+        String issuer = opts.issuer();
+        if (issuer == null && discovery != null) {
+            issuer = discovery.issuer();
+        }
+        checkRegisteredClaims(payload, issuer != null ? issuer : ISSUER);
 
         SessionClaims claims;
         try {
@@ -233,7 +244,94 @@ public final class TokenVerifier {
         cache.computeIfPresent(jwksUrl, (url, c) -> new CachedKeys(c.keys(), c.fetchedAtMillis() - millis));
     }
 
-    private VerificationKey findKey(String kid, VerifyOptions opts) {
+    private static boolean usesDiscovery(VerifyOptions opts) {
+        return opts.verificationKeys() == null && opts.keys() == null && opts.jwksUrl() == null;
+    }
+
+    /** The discovery engine for these options (one per document URL and allowed hosts). */
+    Discovery discovery(VerifyOptions opts) {
+        String url = Discovery.documentUrl(opts.discoveryUrl() != null ? opts.discoveryUrl() : ISSUER);
+        List<String> allowed = opts.allowedHosts() != null ? opts.allowedHosts() : List.of();
+        return discoveries.computeIfAbsent(url + " " + allowed, k -> new Discovery(url, httpClient, MAPPER,
+                new HostPolicy(allowed, opts.discoveryUrl() != null ? List.of(opts.discoveryUrl()) : List.of()), null,
+                BuiltinOperations.MANAGEMENT, ISSUER));
+    }
+
+    /**
+     * The key {@code kid} from the discovery document's key sets ({@code jwks_uris}; built-in: the
+     * Management API's). A set that is cached and fresh is not fetched again; an unknown kid
+     * refreshes the document (a region added later is found) and fetches the sets again, at most
+     * every 30 seconds each. One set failing does not fail verification while another answered.
+     */
+    private VerificationKey keyFromDocument(String kid, Discovery discovery) {
+        List<String> urls = discovery.jwksUris();
+        if (urls == null) {
+            String doc = discovery.documentUrl();
+            String base = doc.endsWith(Discovery.PATH) ? doc.substring(0, doc.length() - Discovery.PATH.length()) : ISSUER;
+            urls = List.of(base + "/.well-known/jwks.json");
+        }
+        long now = System.currentTimeMillis();
+        boolean fetchable = false;
+        boolean seen = false;
+        for (String url : urls) {
+            CachedKeys cached = cache.get(url);
+            if (cached != null && now - cached.fetchedAtMillis() < CACHE_TTL_MILLIS) {
+                seen = true;
+                VerificationKey known = cached.keys().get(kid);
+                if (known != null) {
+                    return known;
+                }
+            }
+            if (cached == null || now - cached.fetchedAtMillis() >= UNKNOWN_KID_COOLDOWN_MILLIS) {
+                fetchable = true;
+            }
+        }
+        if (!fetchable) {
+            throw invalidToken("Unknown key id.");
+        }
+        if (seen) {
+            // The kid is in none of the sets we know: the deployment may have a new region.
+            discovery.refreshSoon();
+            List<String> refreshed = discovery.jwksUris();
+            if (refreshed != null) {
+                urls = refreshed;
+            }
+        }
+        FoxLoginException failure = null;
+        boolean answered = false;
+        VerificationKey found = null;
+        for (String url : urls) {
+            CachedKeys cached = cache.get(url);
+            Map<String, VerificationKey> keys;
+            if (cached != null && System.currentTimeMillis() - cached.fetchedAtMillis() < UNKNOWN_KID_COOLDOWN_MILLIS) {
+                keys = cached.keys();
+            } else {
+                try {
+                    keys = fetchJwks(url);
+                } catch (FoxLoginException e) {
+                    failure = e;
+                    continue;
+                }
+                cache.put(url, new CachedKeys(keys, System.currentTimeMillis()));
+            }
+            answered = true;
+            if (found == null) {
+                found = keys.get(kid);
+            }
+        }
+        if (found != null) {
+            return found;
+        }
+        if (!answered && failure != null) {
+            throw failure;
+        }
+        throw invalidToken("Unknown key id.");
+    }
+
+    private VerificationKey findKey(String kid, VerifyOptions opts, Discovery discovery) {
+        if (discovery != null) {
+            return keyFromDocument(kid, discovery);
+        }
         if (opts.verificationKeys() != null || opts.keys() != null) {
             if (opts.verificationKeys() != null && opts.verificationKeys().get(kid) != null) {
                 return opts.verificationKeys().get(kid);
@@ -244,7 +342,7 @@ public final class TokenVerifier {
             throw invalidToken("Unknown key id.");
         }
 
-        String url = opts.jwksUrl() != null ? opts.jwksUrl() : DEFAULT_JWKS_URL;
+        String url = opts.jwksUrl();
         long now = System.currentTimeMillis();
         CachedKeys cached = cache.get(url);
         if (cached != null && now - cached.fetchedAtMillis() < CACHE_TTL_MILLIS) {
@@ -287,9 +385,9 @@ public final class TokenVerifier {
         return Collections.unmodifiableMap(parseJwksKeys(response.body()));
     }
 
-    private static void checkRegisteredClaims(JsonNode payload) {
+    private static void checkRegisteredClaims(JsonNode payload, String issuer) {
         long now = System.currentTimeMillis() / 1000;
-        if (!ISSUER.equals(text(payload, "iss"))) {
+        if (!issuer.equals(text(payload, "iss"))) {
             throw invalidToken("Unexpected issuer.");
         }
         JsonNode exp = payload.get("exp");

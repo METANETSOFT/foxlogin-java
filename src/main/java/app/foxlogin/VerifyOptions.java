@@ -11,8 +11,14 @@ public final class VerifyOptions {
     private final Map<String, PublicKey> keys;
     private final Map<String, VerificationKey> verificationKeys;
     private final String algorithm;
+    private final String issuer;
+    private final String discoveryUrl;
+    private final java.util.List<String> allowedHosts;
 
     private VerifyOptions(Builder b) {
+        this.issuer = b.issuer;
+        this.discoveryUrl = b.discoveryUrl;
+        this.allowedHosts = b.allowedHosts;
         this.jwksUrl = b.jwksUrl;
         this.applicationId = b.applicationId;
         this.keys = b.keys;
@@ -52,6 +58,28 @@ public final class VerifyOptions {
         return algorithm;
     }
 
+    /**
+     * The issuer tokens must carry. {@code null}: the discovery document's {@code issuer}, or
+     * {@code https://api.foxlogin.app} when the keys are not taken from the document.
+     */
+    public String issuer() {
+        return issuer;
+    }
+
+    /**
+     * Where the discovery document is read from (its {@code jwks_uris} are the key sets, its
+     * {@code issuer} the expected issuer). Default {@code https://api.foxlogin.app}. Not used
+     * with {@link #jwksUrl()} or injected keys.
+     */
+    public String discoveryUrl() {
+        return discoveryUrl;
+    }
+
+    /** Hosts the discovery document may name besides {@code foxlogin.app} (self-hosting, tests). */
+    public java.util.List<String> allowedHosts() {
+        return allowedHosts;
+    }
+
     public static Builder builder() {
         return new Builder();
     }
@@ -67,7 +95,29 @@ public final class VerifyOptions {
         private Map<String, PublicKey> keys;
         private Map<String, VerificationKey> verificationKeys;
         private String algorithm;
+        private String issuer;
+        private String discoveryUrl;
+        private java.util.List<String> allowedHosts;
 
+        /** Overrides the expected issuer (default: the discovery document's). */
+        public Builder issuer(String issuer) {
+            this.issuer = issuer;
+            return this;
+        }
+
+        /** Where to read the discovery document from (a host, or the document's full URL). */
+        public Builder discoveryUrl(String discoveryUrl) {
+            this.discoveryUrl = discoveryUrl;
+            return this;
+        }
+
+        /** Hosts the discovery document may name besides {@code foxlogin.app}, e.g. {@code "http://localhost"}. */
+        public Builder allowedHosts(java.util.List<String> allowedHosts) {
+            this.allowedHosts = allowedHosts;
+            return this;
+        }
+
+        /** One key set instead of the discovery document's {@code jwks_uris} (no discovery then). */
         public Builder jwksUrl(String jwksUrl) {
             this.jwksUrl = jwksUrl;
             return this;
