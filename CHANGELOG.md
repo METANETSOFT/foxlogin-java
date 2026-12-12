@@ -2,6 +2,34 @@
 
 All notable changes to the Fox Login Java SDK are documented here.
 
+## 0.11.0-beta.1 — 2026-12-11
+
+Pre-release. Covers the SDK contract 0.11: hosts and paths come from the discovery document.
+
+- The SDK reads `GET /.well-known/foxlogin-configuration` on first use (end-user client: from
+  the entry host; Management API client and token verification: from `https://api.foxlogin.app`;
+  option `discoveryUrl`) and sends every call where it says: region hosts, the Management API
+  host, and the method and path of every typed method. A region or path added later is used
+  without an update. Calls after sign-in still go to the account's region, read from the
+  document.
+- Cached for `max-age` (300 s) in memory and, for the end-user client, in the `SessionStorage`;
+  then revalidated in the background with `If-None-Match`. A failed fetch (network, `5xx`, not a
+  version-1 document, a host outside `foxlogin.app`) never fails a call: last good copy, then the
+  built-in defaults; no new attempt for 30 s.
+- Host check: every host of the document must be `https` on `foxlogin.app`; new option
+  `allowedHosts` (and the hosts of `baseUrl`, `discoveryUrl`, `regionHosts`) widen it; `http`
+  only for `localhost`/`127.0.0.1` and only when explicitly allowed.
+- New `request(operationId, params, query, body)` on `FoxLoginClient` and `FoxLoginAdmin`, and
+  `operationUrl(...)` on the client, for operations without a typed method. New error codes
+  `unknown_operation`, `operation_not_callable`. New `discoveryDocument()`,
+  `refreshDiscovery()`, `DiscoveryDocument`.
+- A region whose status in the document is not `active` gets no new sign-ups (they go to the
+  entry host); existing sessions there keep working.
+- `TokenVerifier` takes its key sets from the document's `jwks_uris` (one failing set does not
+  fail verification while another answered; an unknown `kid` refreshes the document first) and
+  the issuer from its `issuer`. New `VerifyOptions.issuer`, `discoveryUrl`, `allowedHosts`.
+  `jwksUrl` still selects one key set (no discovery then).
+
 ## 0.10.0-beta.1 — 2026-12-10
 
 Pre-release. Covers the SDK contract 0.10.

@@ -22,13 +22,13 @@ which builds it from this repository's tags:
 <dependency>
   <groupId>com.github.METANETSOFT</groupId>
   <artifactId>foxlogin-java</artifactId>
-  <version>v0.10.0-beta.1</version>
+  <version>v0.11.0-beta.1</version>
 </dependency>
 ```
 
 Gradle: `repositories { maven { url "https://jitpack.io" } }` and
-`implementation "com.github.METANETSOFT:foxlogin-java:v0.10.0-beta.1"`. (Built locally with `mvn install`,
-the coordinates are `app.foxlogin:foxlogin:0.10.0-beta.1`.) 0.10.0-beta.1 is a pre-release.
+`implementation "com.github.METANETSOFT:foxlogin-java:v0.11.0-beta.1"`. (Built locally with `mvn install`,
+the coordinates are `app.foxlogin:foxlogin:0.11.0-beta.1`.) 0.11.0-beta.1 is a pre-release.
 
 ## Quick start — client (end user)
 
@@ -470,6 +470,49 @@ whether one is stored).
 A duplicate email on `users().create` throws `FoxLoginException` with code `email_exists` and
 `getDetails().get("user_id")` set to the existing user's id.
 
+## Hosts and paths (discovery)
+
+The SDK does not hard-code where an operation lives. On first use it reads the deployment's
+discovery document, `GET /.well-known/foxlogin-configuration`, and sends every call where the
+document says: the region hosts, the Management API, the key sets of token verification and
+the method and path of every operation. A region or path Fox Login adds after this package was
+released is used without an update.
+
+- **Where from.** `FoxLoginClient`: the entry host (the publishable key's region, or
+  `baseUrl`). `FoxLoginAdmin` and `TokenVerifier`: `https://api.foxlogin.app`. Every Fox Login
+  host serves the same document. Override with `.discoveryUrl("https://…")` (a host, or the
+  document's full URL; `VerifyOptions.builder().discoveryUrl(…)` for the verifier).
+- **Cache.** The document is kept for its `Cache-Control: max-age` (300 s) in memory, and the
+  end-user client also keeps it in its `SessionStorage`. After that calls use the copy and it
+  is revalidated in the background with `If-None-Match` (`304` keeps it).
+- **Fallback.** A failed fetch never fails your call: the last good copy is used, and without
+  one the built-in defaults (`https://api.foxlogin.app`, `https://<region>.auth.foxlogin.app`,
+  the SDK's own table of the operations it wraps). A failed fetch is not retried for 30 s.
+- **Host check.** A document is used only if every host it names (`management_api`, each
+  region's `host` and `jwks_uri`, each of `jwks_uris`) is `https` on `foxlogin.app` or a name
+  under it; otherwise it is ignored like a failed fetch, so a tampered document cannot send
+  tokens or keys elsewhere. Widen it only explicitly: `.allowedHosts(List.of("auth.example.com",
+  "http://localhost"))`, and the hosts you pass as `baseUrl`, `discoveryUrl` or `regionHosts`
+  are trusted too. `http` is accepted only for `localhost` and `127.0.0.1`, and only when one of
+  those explicitly says `http`.
+- **Any operation by name.** `request(operationId, params, query, body)` sends any operation of
+  the document, also one newer than this package, with the same headers, authentication and
+  errors as the typed methods:
+
+  ```java
+  Object sessions = fox.request("client.sessions.list", null);               // signed-in user, their region
+  Object hooks = admin.request("webhooks.list", Map.of("app_id", "app_..."), Map.of("limit", 20), null);
+  String page = fox.operationUrl("hosted.sign_in", null, Map.of("locale", "tr")); // open in the browser
+  ```
+
+  Unknown names throw `unknown_operation`, an operation another kind of server answers
+  `operation_not_callable`, a missing path parameter `invalid_request`.
+- **Token verification** uses the document's `jwks_uris` (a region added later is found when a
+  token names a key none of the known sets has) and its `issuer`. `VerifyOptions.jwksUrl(…)`
+  (one key set, no discovery) and `.issuer(…)` still override them.
+- `discoveryDocument()` shows the document in use (`null` while the built-ins are used);
+  `refreshDiscovery()` fetches it now.
+
 ## Errors
 
 Every failed call throws `FoxLoginException` (unchecked), with:
@@ -477,7 +520,7 @@ Every failed call throws `FoxLoginException` (unchecked), with:
 - `getStatus()` — HTTP status, or `0` for a network/local failure.
 - `getCode()` — stable machine-readable code (e.g. `invalid_refresh_token`, `rate_limited`,
   `email_exists`, `invalid_token`, `wrong_application`, `jwks_fetch_failed`,
-  `step_up_required`, `network_error`).
+  `step_up_required`, `network_error`, `unknown_operation`, `operation_not_callable`).
 - `isRetryable()`, `getRetryAfter()` (seconds, from `Retry-After`), `getRegion()`, `getDetails()`.
 
 ## Building
@@ -491,7 +534,7 @@ the test (plus the RFC 9964 ML-DSA-44 example as a fixture).
 
 ## SDK contract
 
-This SDK implements [Fox Login's cross-SDK contract](SDK-SPEC.md) at version 0.10.
+This SDK implements [Fox Login's cross-SDK contract](SDK-SPEC.md) at version 0.11.
 
 ## License
 
