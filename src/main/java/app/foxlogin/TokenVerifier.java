@@ -250,10 +250,12 @@ public final class TokenVerifier {
 
     /** The discovery engine for these options (one per document URL and allowed hosts). */
     Discovery discovery(VerifyOptions opts) {
-        String url = Discovery.documentUrl(opts.discoveryUrl() != null ? opts.discoveryUrl() : ISSUER);
+        // Explicit discoveryUrl wins; then FOXLOGIN_BASE_URL; then the built-in host.
+        String base = opts.discoveryUrl() != null ? opts.discoveryUrl() : Discovery.envBaseUrl();
+        String url = Discovery.documentUrl(base != null ? base : ISSUER);
         List<String> allowed = opts.allowedHosts() != null ? opts.allowedHosts() : List.of();
         return discoveries.computeIfAbsent(url + " " + allowed, k -> new Discovery(url, httpClient, MAPPER,
-                new HostPolicy(allowed, opts.discoveryUrl() != null ? List.of(opts.discoveryUrl()) : List.of()), null,
+                new HostPolicy(allowed, base != null ? List.of(base) : List.of()), null,
                 BuiltinOperations.MANAGEMENT, ISSUER));
     }
 

@@ -68,7 +68,8 @@ public final class VerifyOptions {
 
     /**
      * Where the discovery document is read from (its {@code jwks_uris} are the key sets, its
-     * {@code issuer} the expected issuer). Default {@code https://api.foxlogin.app}. Not used
+     * {@code issuer} the expected issuer). Default: the {@code FOXLOGIN_BASE_URL} environment
+     * variable when set, else {@code https://api.foxlogin.app}. Not used
      * with {@link #jwksUrl()} or injected keys.
      */
     public String discoveryUrl() {

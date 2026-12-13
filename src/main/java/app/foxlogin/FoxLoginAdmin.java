@@ -52,7 +52,8 @@ public final class FoxLoginAdmin {
 
     /**
      * @param apiKey a secret key ({@code sk_live_…}) or an organization API key ({@code fk_live_…})
-     * @param baseUrl overrides the Management API host; {@code null} for the default
+     * @param baseUrl overrides the Management API host; {@code null} for the
+     *     {@code FOXLOGIN_BASE_URL} environment variable when set, else the default
      * @param httpClient the HTTP client to use; {@code null} for a new one
      * @throws FoxLoginException {@code invalid_api_key} when the key starts with neither
      *     {@code sk_} nor {@code fk_}
@@ -68,6 +69,11 @@ public final class FoxLoginAdmin {
                     false, null, null, null);
         }
         this.apiKey = apiKey;
+        // Explicit options win; then FOXLOGIN_BASE_URL (Management API base and document); then
+        // the built-in host.
+        if (baseUrl == null && discoveryUrl == null) {
+            baseUrl = Discovery.envBaseUrl();
+        }
         String resolved = baseUrl != null ? baseUrl : TokenVerifier.ISSUER;
         this.baseUrl = resolved.endsWith("/") ? resolved.substring(0, resolved.length() - 1) : resolved;
         this.httpClient = httpClient != null ? httpClient : HttpClient.newHttpClient();
@@ -112,8 +118,9 @@ public final class FoxLoginAdmin {
 
         /**
          * Where to read the discovery document from: a host ({@code /.well-known/foxlogin-configuration}
-         * is added) or the document's full URL. Default: the Management API host. Its host is
-         * trusted for the host check.
+         * is added) or the document's full URL. Default: the Management API host ({@code baseUrl},
+         * else the {@code FOXLOGIN_BASE_URL} environment variable, else
+         * {@code https://api.foxlogin.app}). Its host is trusted for the host check.
          */
         public Builder discoveryUrl(String discoveryUrl) {
             this.discoveryUrl = discoveryUrl;

@@ -78,6 +78,31 @@ final class Discovery {
         this.defaultIssuer = defaultIssuer;
     }
 
+    /** The environment variable that names the deployment root (e.g. staging). */
+    public static final String BASE_URL_ENV = "FOXLOGIN_BASE_URL";
+
+    /** Where environment variables are read; tests replace it. */
+    static volatile java.util.function.UnaryOperator<String> environment = System::getenv;
+
+    /**
+     * {@code FOXLOGIN_BASE_URL} from the environment, trimmed and without trailing slashes;
+     * {@code null} when unset, empty or not readable. It names the deployment root, where the
+     * discovery document is served ({@code https://api-staging.foxlogin.app}).
+     */
+    static String envBaseUrl() {
+        String v;
+        try {
+            v = environment.apply(BASE_URL_ENV);
+        } catch (RuntimeException e) {
+            return null;
+        }
+        if (v == null) {
+            return null;
+        }
+        String u = v.trim().replaceAll("/+$", "");
+        return u.isEmpty() ? null : u;
+    }
+
     /** {@code base} (a host) plus {@link #PATH}, or {@code url} itself when it already names the document. */
     static String documentUrl(String url) {
         String u = DiscoveryDocument.trimSlash(url);

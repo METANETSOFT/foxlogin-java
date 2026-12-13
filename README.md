@@ -526,6 +526,13 @@ released is used without an update.
   `baseUrl`). `FoxLoginAdmin` and `TokenVerifier`: `https://api.foxlogin.app`. Every Fox Login
   host serves the same document. Override with `.discoveryUrl("https://…")` (a host, or the
   document's full URL; `VerifyOptions.builder().discoveryUrl(…)` for the verifier).
+- **`FOXLOGIN_BASE_URL` (staging, self-hosting).** Set this environment variable to the
+  deployment root, e.g. `FOXLOGIN_BASE_URL=https://api-staging.foxlogin.app`, and
+  `FoxLoginClient`, `FoxLoginAdmin` and `TokenVerifier` read the discovery document there, with
+  no code change: the client takes its region hosts from the document, the admin client also
+  sends Management API calls to that root, and the verifier uses the document's key sets. Its
+  host is trusted for the host check. It is read with `System.getenv` (trimmed; empty means
+  unset; trailing slashes are removed). An explicit `baseUrl` or `discoveryUrl` wins over it.
 - **Cache.** The document is kept for its `Cache-Control: max-age` (300 s) in memory, and the
   end-user client also keeps it in its `SessionStorage`. After that calls use the copy and it
   is revalidated in the background with `If-None-Match` (`304` keeps it).

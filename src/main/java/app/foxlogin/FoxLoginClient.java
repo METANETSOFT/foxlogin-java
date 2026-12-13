@@ -47,6 +47,11 @@ public final class FoxLoginClient {
 
     private final String publishableKey;
     private final String baseUrl;
+    /**
+     * {@code FOXLOGIN_BASE_URL} when it is in effect (no {@code baseUrl} or {@code discoveryUrl}
+     * option): the document is read there and the entry host comes from the document.
+     */
+    private final String envBase;
     private final SessionStorage storage;
     private final HttpClient httpClient;
     private final ObjectMapper mapper = new ObjectMapper();
@@ -120,7 +125,9 @@ public final class FoxLoginClient {
         /**
          * Where to read the discovery document from: a host ({@code /.well-known/foxlogin-configuration}
          * is added) or the document's full URL. Default: the entry host (the publishable key's
-         * region, or {@link #baseUrl(String)}). Its host is trusted for the host check.
+         * region, or {@link #baseUrl(String)}); without either option, the {@code FOXLOGIN_BASE_URL}
+         * environment variable (the deployment root, e.g. {@code https://api-staging.foxlogin.app})
+         * when set. Its host is trusted for the host check.
          */
         public Builder discoveryUrl(String discoveryUrl) {
             this.discoveryUrl = discoveryUrl;
@@ -181,13 +188,35 @@ public final class FoxLoginClient {
         if (b.discoveryUrl != null) {
             trusted.add(b.discoveryUrl);
         }
-        this.discovery = new Discovery(Discovery.documentUrl(b.discoveryUrl != null ? b.discoveryUrl : this.baseUrl),
+        // FOXLOGIN_BASE_URL names the deployment root, where the document is read; region hosts
+        // then come from the document. Explicit options win.
+        this.envBase = b.baseUrl == null && b.discoveryUrl == null ? Discovery.envBaseUrl() : null;
+        if (envBase != null) {
+            trusted.add(envBase);
+        }
+        this.discovery = new Discovery(Discovery.documentUrl(
+                b.discoveryUrl != null ? b.discoveryUrl : envBase != null ? envBase : this.baseUrl),
                 httpClient, mapper, new HostPolicy(b.allowedHosts, trusted), storage, BuiltinOperations.CLIENT,
                 TokenVerifier.ISSUER);
         loadSession();
     }
 
     public String getBaseUrl() {
+        return baseUrl;
+    }
+
+    /**
+     * The host signed-out calls go to: the {@code baseUrl} option or the publishable key's
+     * region host; with {@code FOXLOGIN_BASE_URL} in effect, the entry region's host from the
+     * discovery document read there.
+     */
+    private String entryHost() {
+        if (envBase != null) {
+            DiscoveryDocument.Region r = discovery.region(entryRegion);
+            if (r != null && r.host() != null) {
+                return r.host();
+            }
+        }
         return baseUrl;
     }
 
@@ -236,7 +265,7 @@ public final class FoxLoginClient {
         String region = regionForCountry(country);
         DiscoveryDocument.Region known = discovery.region(region);
         if (known != null && !known.active() && hostOverrides.get(region.toUpperCase(Locale.ROOT)) == null) {
-            return baseUrl;
+            return entryHost();
         }
         return hostOf(region);
     }
@@ -269,7 +298,7 @@ public final class FoxLoginClient {
         }
         String token = getToken();
         if (token == null) {
-            return sendTo(baseUrl, resolved, body, null, Object.class);
+            return sendTo(entryHost(), resolved, body, null, Object.class);
         }
         return atAccountHost(resolved, body, token, Object.class);
     }
@@ -347,7 +376,7 @@ public final class FoxLoginClient {
      */
     private String hostForEmail(String email) {
         if (email == null) {
-            return baseUrl;
+            return entryHost();
         }
         String k = email.strip().toLowerCase(Locale.ROOT);
         String known = emailHosts.get(k);
@@ -398,12 +427,12 @@ public final class FoxLoginClient {
             if ("rate_limited".equals(e.getCode()) || "invalid_publishable_key".equals(e.getCode())) {
                 throw e;
             }
-            return baseUrl;
+            return entryHost();
         } catch (RuntimeException e) {
-            return baseUrl;
+            return entryHost();
         }
         if (located == null || located.region() == null || located.host() == null) {
-            return baseUrl;
+            return entryHost();
         }
         String override = hostOverrides.get(located.region().toUpperCase(Locale.ROOT));
         String host = override != null ? override : stripSlash(located.host());
@@ -419,22 +448,22 @@ public final class FoxLoginClient {
      */
     private String sessionHost(StoredSession s) {
         if (s == null) {
-            return baseUrl;
+            return entryHost();
         }
         if (s.host() != null && s.hostRegion() != null) {
             return s.host();
         }
         String region = accountRegion(s);
         if (region == null) {
-            return s.host() != null ? s.host() : baseUrl;
+            return s.host() != null ? s.host() : entryHost();
         }
         String override = hostOverrides.get(region);
         if (override != null) {
             return override;
         }
-        // The entry region's host is baseUrl (tests and self-hosting may override it).
+        // The entry region's host is the entry host (tests and self-hosting may override it).
         if (region.equals(entryRegion)) {
-            return baseUrl;
+            return entryHost();
         }
         return hostOf(region);
     }
@@ -682,7 +711,7 @@ public final class FoxLoginClient {
     }
 
     private AppConfig fetchAppConfig() {
-        return sendTo(baseUrl, op("client.app"), null, null, AppConfig.class);
+        return sendTo(entryHost(), op("client.app"), null, null, AppConfig.class);
     }
 
     /**
@@ -696,7 +725,7 @@ public final class FoxLoginClient {
      *                ({@code null} to leave out)
      */
     public String googleSignInUrl(String redirectUri, String state, String country) {
-        StringBuilder url = new StringBuilder(baseUrl).append(op("oauth.google.start").path()).append("?publishable_key=")
+        StringBuilder url = new StringBuilder(entryHost()).append(op("oauth.google.start").path()).append("?publishable_key=")
                 .append(encode(publishableKey)).append("&redirect_uri=").append(encode(redirectUri));
         if (state != null && !state.isEmpty()) {
             url.append("&state=").append(encode(state));
@@ -730,7 +759,7 @@ public final class FoxLoginClient {
     public SignInResult exchangeGoogleCode(String code, String region) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("code", code);
-        String host = region != null && !region.isBlank() ? hostOf(region) : baseUrl;
+        String host = region != null && !region.isBlank() ? hostOf(region) : entryHost();
         return completeSignIn(op("client.oauth.token"), body, host);
     }
 
@@ -741,7 +770,7 @@ public final class FoxLoginClient {
      * 403). {@code country} is {@code null} when unknown.
      */
     public IpCheck checkIp() {
-        return sendTo(baseUrl, op("client.ip"), null, null, IpCheck.class);
+        return sendTo(entryHost(), op("client.ip"), null, null, IpCheck.class);
     }
 
     /**
@@ -826,7 +855,7 @@ public final class FoxLoginClient {
         if (profile != null) {
             body.put("profile", profile);
         }
-        return completeSignIn(op("client.oauth.complete"), body, baseUrl);
+        return completeSignIn(op("client.oauth.complete"), body, entryHost());
     }
 
     /** {@link #handleRedirect(String, String)} without a state check. */
@@ -939,7 +968,7 @@ public final class FoxLoginClient {
 
     private String hostForIdentifier(String identifier) {
         if (identifier == null) {
-            return baseUrl;
+            return entryHost();
         }
         if (identifier.contains("@")) {
             return hostForEmail(identifier);
@@ -948,7 +977,7 @@ public final class FoxLoginClient {
         if (cfg != null && cfg.signIn() != null && cfg.signIn().username()) {
             return hostForUsername(identifier);
         }
-        return baseUrl;
+        return entryHost();
     }
 
     /** Emails a sign-in code. Always resolves to {@code {"status": "code_sent"}}. */
@@ -1011,7 +1040,7 @@ public final class FoxLoginClient {
         if (factor != null && !factor.isEmpty()) {
             body.put("factor", factor);
         }
-        String host = mfaHosts.getOrDefault(mfaToken, baseUrl);
+        String host = mfaHosts.getOrDefault(mfaToken, entryHost());
         Session s = post(op("client.sign_in.mfa"), body, Session.class, host);
         mfaHosts.remove(mfaToken);
         saveSession(s.user(), s.toTokenPair(), host);
@@ -1057,7 +1086,7 @@ public final class FoxLoginClient {
         }
         User user = null;
         if (mfaToken != null && r.user() != null && r.accessToken() != null) {
-            String host = mfaHosts.getOrDefault(mfaToken, baseUrl);
+            String host = mfaHosts.getOrDefault(mfaToken, entryHost());
             mfaHosts.remove(mfaToken);
             TokenPair tokenPair = new TokenPair(r.sessionId(), r.accessToken(), r.refreshToken(), r.tokenType(), r.expiresIn());
             saveSession(r.user(), tokenPair, host);
@@ -1077,7 +1106,7 @@ public final class FoxLoginClient {
     private <T> T mfaCall(Discovery.Resolved op, Map<String, Object> body, String mfaToken, Class<T> type) {
         if (mfaToken != null) {
             body.put("mfa_token", mfaToken);
-            return post(op, body, type, mfaHosts.getOrDefault(mfaToken, baseUrl));
+            return post(op, body, type, mfaHosts.getOrDefault(mfaToken, entryHost()));
         }
         String token = getToken();
         if (token == null) {
@@ -1210,7 +1239,7 @@ public final class FoxLoginClient {
     /** Ends the session on the server and locally (server call is best-effort). */
     public void signOut() {
         StoredSession s = session;
-        String host = s != null ? sessionHost(s) : baseUrl;
+        String host = s != null ? sessionHost(s) : entryHost();
         clearSession();
         if (s != null) {
             try {
@@ -1256,7 +1285,7 @@ public final class FoxLoginClient {
     /** The host of the region a token names ({@code prt_tr_…}, {@code fit_eu_…}), or the entry host. */
     private String hostOfToken(String token, String prefix) {
         Matcher m = TOKEN_REGION_PATTERN.matcher(token == null ? "" : token);
-        return m.find() && m.group(1).equals(prefix) ? hostOf(m.group(2)) : baseUrl;
+        return m.find() && m.group(1).equals(prefix) ? hostOf(m.group(2)) : entryHost();
     }
 
     /** The host to retry at for a 409 {@code wrong_region} answer, or {@code null}. */
@@ -1270,7 +1299,7 @@ public final class FoxLoginClient {
     }
 
     private String mfaHost(String mfaToken) {
-        return mfaHosts.getOrDefault(mfaToken, baseUrl);
+        return mfaHosts.getOrDefault(mfaToken, entryHost());
     }
 
     /** A call for the signed-in user, at their region. Throws {@code signed_out} (401) without a session. */
@@ -1471,7 +1500,7 @@ public final class FoxLoginClient {
         if (country != null && !country.isEmpty()) {
             query.add(new String[] {"country", country});
         }
-        return buildUrl(baseUrl + op("oauth.start", "provider", provider).path(), query);
+        return buildUrl(entryHost() + op("oauth.start", "provider", provider).path(), query);
     }
 
     /**
@@ -1494,7 +1523,7 @@ public final class FoxLoginClient {
      * one that asked for it.
      */
     public SignInResult signInWithMagicLink(String token, String region) {
-        String host = region != null && !region.isBlank() ? hostOf(region) : baseUrl;
+        String host = region != null && !region.isBlank() ? hostOf(region) : entryHost();
         return completeSignIn(op("client.sign_in.magic_link.verify"), Map.of("token", token), host);
     }
 
@@ -1597,7 +1626,7 @@ public final class FoxLoginClient {
 
     /** Starts a sign-in with a passkey, with no email typed: the request options. */
     public PasskeyChallenge startPasskeySignIn() {
-        return orThrowEmpty(sendTo(baseUrl, op("client.sign_in.passkey"), null, null, PasskeyChallenge.class));
+        return orThrowEmpty(sendTo(entryHost(), op("client.sign_in.passkey"), null, null, PasskeyChallenge.class));
     }
 
     /** Sends the authenticator's answer and signs the user in. */
@@ -1605,7 +1634,7 @@ public final class FoxLoginClient {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("passkey_token", passkeyToken);
         body.put("credential", credential);
-        return completeSignIn(op("client.sign_in.passkey.verify"), body, baseUrl);
+        return completeSignIn(op("client.sign_in.passkey.verify"), body, entryHost());
     }
 
     /**
@@ -1671,7 +1700,7 @@ public final class FoxLoginClient {
         if (locale != null && !locale.isEmpty()) {
             query.add(new String[] {"locale", locale});
         }
-        return buildUrl(baseUrl + op("hosted." + p.replace('-', '_')).path(), query);
+        return buildUrl(entryHost() + op("hosted." + p.replace('-', '_')).path(), query);
     }
 
     /**
@@ -1684,7 +1713,7 @@ public final class FoxLoginClient {
         body.put("code", code);
         body.put("code_verifier", codeVerifier);
         body.put("redirect_uri", redirectUri);
-        String host = region != null && !region.isBlank() ? hostOf(region) : baseUrl;
+        String host = region != null && !region.isBlank() ? hostOf(region) : entryHost();
         return completeSignIn(op("client.hosted.token"), body, host);
     }
 
@@ -1733,7 +1762,7 @@ public final class FoxLoginClient {
     }
 
     private <T> T post(Discovery.Resolved op, Object body, Class<T> type) {
-        return post(op, body, type, baseUrl);
+        return post(op, body, type, entryHost());
     }
 
     private <T> T post(Discovery.Resolved op, Object body, Class<T> type, String host) {

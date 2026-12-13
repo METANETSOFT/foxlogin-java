@@ -2,6 +2,14 @@
 
 All notable changes to the Fox Login Java SDK are documented here.
 
+## Unreleased
+
+- `FOXLOGIN_BASE_URL` environment variable: the deployment root (e.g.
+  `https://api-staging.foxlogin.app`) where the discovery document is read, for
+  `FoxLoginClient` (region hosts come from the document), `FoxLoginAdmin` (also the Management
+  API base) and `TokenVerifier`. Explicit `baseUrl` / `discoveryUrl` options win; then the
+  variable; then the built-in hosts.
+
 ## 0.11.0-beta.2 — 2026-12-13
 
 Pre-release. Covers the additions of SDK contract 0.11 (username sign-in, server-side token
