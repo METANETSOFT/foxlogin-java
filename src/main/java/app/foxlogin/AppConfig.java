@@ -71,14 +71,24 @@ public record AppConfig(
             @JsonProperty("default") String defaultRegion) {
     }
 
-    /** Which sign-in methods are on. */
+    /**
+     * Which sign-in methods are on.
+     *
+     * @param username whether users may sign in with their username instead of the email
+     *                 ({@link FoxLoginClient#signInWithIdentifier}); {@code false} from older servers
+     */
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record SignIn(boolean password, @JsonProperty("email_code") boolean emailCode,
-                         @JsonProperty("magic_link") boolean magicLink) {
+                         @JsonProperty("magic_link") boolean magicLink, boolean username) {
 
         /** Without magic links (the shape before 0.10.0). */
         public SignIn(boolean password, boolean emailCode) {
-            this(password, emailCode, false);
+            this(password, emailCode, false, false);
+        }
+
+        /** Without username sign-in (the shape before contract 0.11). */
+        public SignIn(boolean password, boolean emailCode, boolean magicLink) {
+            this(password, emailCode, magicLink, false);
         }
     }
 

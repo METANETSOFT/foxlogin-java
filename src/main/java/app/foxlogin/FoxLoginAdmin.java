@@ -36,6 +36,8 @@ public final class FoxLoginAdmin {
     private final Users users = new Users();
     private final Invitations invitations = new Invitations();
     private final Providers providers = new Providers();
+    private final Tokens tokens = new Tokens();
+    private final Organization organization = new Organization();
     /** Where the Management API is and which path each operation has. */
     private final Discovery discovery;
 
@@ -148,6 +150,16 @@ public final class FoxLoginAdmin {
         return providers;
     }
 
+    /** Server-side token verification by Fox Login; {@link TokenVerifier} stays the default. */
+    public Tokens tokens() {
+        return tokens;
+    }
+
+    /** Calls about the organization of an organization API key ({@code fk_live_…}). */
+    public Organization organization() {
+        return organization;
+    }
+
     private static <T> T orThrowEmpty(T value) {
         if (value == null) {
             throw new FoxLoginException(0, "empty_response", "The server returned an empty response.");
@@ -232,13 +244,36 @@ public final class FoxLoginAdmin {
 
         public Application create(String name, String region, String sector, List<String> userCountries,
                 CountryRestriction countryRestriction) {
+            return create(name, region, sector, userCountries, countryRestriction, null);
+        }
+
+        /**
+         * Creates an application whose session tokens are signed with {@code tokenAlg}:
+         * {@code EdDSA} (the default, also when {@code null}) or {@code ML-DSA-44}.
+         */
+        public Application create(String name, String region, String sector, List<String> userCountries,
+                CountryRestriction countryRestriction, String tokenAlg) {
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("name", name);
             body.put("region", region);
             body.put("sector", sector);
             body.put("user_countries", userCountries != null ? userCountries : List.of());
             body.put("country_restriction", countryRestriction);
+            if (tokenAlg != null) {
+                body.put("token_alg", tokenAlg);
+            }
             return call("applications.create", null, body, Application.class);
+        }
+
+        /**
+         * Changes an application ({@code PATCH /v1/applications/{app_id}}), e.g. turns username
+         * sign-in on with {@link ApplicationUpdate.Builder#usernameSignIn(boolean)}.
+         *
+         * @throws FoxLoginException {@code username_field_off} (400) when username sign-in is
+         *     turned on while the {@code username} user field is off
+         */
+        public Application update(String appId, ApplicationUpdate update) {
+            return orThrowEmpty(call("applications.update", Discovery.params("app_id", appId), update.toBody(), Application.class));
         }
 
         public List<Application> list() {
@@ -409,6 +444,47 @@ public final class FoxLoginAdmin {
         public SocialProvider update(String appId, String provider, ProviderUpdate update) {
             return orThrowEmpty(call("applications.providers.set", Discovery.params("app_id", appId, "provider", provider), update.toBody(),
                     SocialProvider.class));
+        }
+    }
+
+    /**
+     * {@code admin.tokens()}: Fox Login verifies a session token for you. Server only: never call
+     * it from a browser or an app (Fox Login refuses requests carrying {@code Origin} or
+     * {@code Sec-Fetch-Site} with {@code 403 secret_key_in_browser}). Verify locally with
+     * {@link TokenVerifier} by default (EdDSA and ML-DSA-44); this is a fallback for platforms that
+     * cannot verify an algorithm locally.
+     */
+    public final class Tokens {
+
+        private Tokens() {
+        }
+
+        /**
+         * {@code POST /v1/applications/{app_id}/tokens/verify}, scope {@code users:read}. Like
+         * local verification, it does not check whether the session was revoked.
+         *
+         * @throws FoxLoginException {@code 401} when the token is not valid
+         */
+        public TokenVerification verify(String appId, String token) {
+            return orThrowEmpty(call("applications.tokens.verify", Discovery.params("app_id", appId), Map.of("token", token),
+                    TokenVerification.class));
+        }
+    }
+
+    /** {@code admin.organization()}: needs an organization API key ({@code fk_live_…}). */
+    public final class Organization {
+
+        private Organization() {
+        }
+
+        /**
+         * {@code POST /v1/claim-link}: for an organization an AI agent opened over MCP, the link
+         * where a person claims it.
+         *
+         * @throws FoxLoginException {@code already_claimed} (409), {@code not_agent_account} (404)
+         */
+        public ClaimLink claimLink() {
+            return orThrowEmpty(call("organization.claim_link", null, null, ClaimLink.class));
         }
     }
 

@@ -22,13 +22,13 @@ which builds it from this repository's tags:
 <dependency>
   <groupId>com.github.METANETSOFT</groupId>
   <artifactId>foxlogin-java</artifactId>
-  <version>v0.11.0-beta.1</version>
+  <version>v0.11.0-beta.2</version>
 </dependency>
 ```
 
 Gradle: `repositories { maven { url "https://jitpack.io" } }` and
-`implementation "com.github.METANETSOFT:foxlogin-java:v0.11.0-beta.1"`. (Built locally with `mvn install`,
-the coordinates are `app.foxlogin:foxlogin:0.11.0-beta.1`.) 0.11.0-beta.1 is a pre-release.
+`implementation "com.github.METANETSOFT:foxlogin-java:v0.11.0-beta.2"`. (Built locally with `mvn install`,
+the coordinates are `app.foxlogin:foxlogin:0.11.0-beta.2`.) 0.11.0-beta.2 is a pre-release.
 
 ## Quick start — client (end user)
 
@@ -68,6 +68,18 @@ fox.signOut();
 `SignInResult`: `SignedIn` when no second factor is configured, `MfaRequired` when the user has
 TOTP on — nothing is stored until `verifyMfa` succeeds — or `MfaSetupRequired` when the
 application requires 2FA and the user has none yet (see "Two-factor authentication").
+
+### Sign in with a username
+
+Where the application has username sign-in on (`fox.getAppConfig().signIn().username()`),
+`signInWithIdentifier` takes the email or the username and sends `{identifier, password}`. An
+identifier without `@` is located by username (`POST /v1/client/locate` with `{username}`), so the
+call goes to the user's region. A wrong or unknown username fails like a wrong password
+(`invalid_credentials`). `signIn(email, password)` keeps working.
+
+```java
+SignInResult result = fox.signInWithIdentifier("ada", "s3cret!"); // or "ada@example.com"
+```
 
 ### Passwordless sign-in and password reset
 
@@ -453,6 +465,38 @@ Also in 0.10:
 | `admin.providers().list(appId)` / `get(appId, provider)` | `GET /v1/applications/{appId}/providers[/{provider}]` |
 | `admin.providers().update(appId, provider, ProviderUpdate)` | `PUT /v1/applications/{appId}/providers/{provider}` |
 
+Also in 0.11:
+
+| Method | HTTP |
+|---|---|
+| `admin.applications().create(name, region, sector, userCountries, countryRestriction, tokenAlg)` | `POST /v1/applications` with `token_alg`: `EdDSA` (default) or `ML-DSA-44` |
+| `admin.applications().update(appId, ApplicationUpdate)` | `PATCH /v1/applications/{appId}` |
+| `admin.tokens().verify(appId, token)` | `POST /v1/applications/{appId}/tokens/verify` |
+| `admin.organization().claimLink()` | `POST /v1/claim-link` (organization key) |
+
+```java
+// Username sign-in needs the `username` user field on (400 username_field_off otherwise).
+admin.applications().update("app_...", ApplicationUpdate.builder().usernameSignIn(true).build());
+
+// Fallback only: Fox Login verifies the token (scope users:read). Prefer TokenVerifier.
+TokenVerification v = admin.tokens().verify("app_...", accessToken);
+String userId = (String) v.claims().get("sub");
+```
+
+`tokens().verify` is for servers only: Fox Login refuses it with `403 secret_key_in_browser`
+when the request carries `Origin` or `Sec-Fetch-Site`, so never call it from a browser or an
+app. Verify tokens locally with `TokenVerifier` (EdDSA and ML-DSA-44) by default; this call is a
+fallback for platforms that cannot verify an algorithm locally. Like local verification, it does
+not check whether the session was revoked. `organization().claimLink()` returns the `claimUrl`
+where a person takes over an organization an AI agent opened over MCP (`409 already_claimed`,
+`404 not_agent_account`).
+
+### AI agents
+
+An AI agent can start without a key: the MCP server at `https://api.foxlogin.app/mcp` has the
+tool `create_account`, which opens an organization; a person claims it later with the link from
+`organization().claimLink()`. The SDK adds nothing for MCP.
+
 ```java
 admin.invitations().create("app_...", "a@b.com", "TR", null, null,
         InvitationOptions.builder().redirectUrl("https://app.example/invite").expiresInDays(14).build());
@@ -520,7 +564,9 @@ Every failed call throws `FoxLoginException` (unchecked), with:
 - `getStatus()` — HTTP status, or `0` for a network/local failure.
 - `getCode()` — stable machine-readable code (e.g. `invalid_refresh_token`, `rate_limited`,
   `email_exists`, `invalid_token`, `wrong_application`, `jwks_fetch_failed`,
-  `step_up_required`, `network_error`, `unknown_operation`, `operation_not_callable`).
+  `step_up_required`, `network_error`, `unknown_operation`, `operation_not_callable`;
+  since 0.11 also `required_after_users`, `username_field_off`, `secret_key_in_browser`,
+  `already_claimed`, `not_agent_account`, `claim_not_found`, `agent_sign_ups_closed`).
 - `isRetryable()`, `getRetryAfter()` (seconds, from `Retry-After`), `getRegion()`, `getDetails()`.
 
 ## Building

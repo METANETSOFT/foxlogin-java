@@ -2,6 +2,29 @@
 
 All notable changes to the Fox Login Java SDK are documented here.
 
+## 0.11.0-beta.2 — 2026-12-13
+
+Pre-release. Covers the additions of SDK contract 0.11 (username sign-in, server-side token
+verification, organization claim links).
+
+- Client: new `signInWithIdentifier(identifier, password)` sends `{identifier, password}`: the
+  email, or the username where the application's `sign_in.username` is on. An identifier without
+  `@` is located by username (`POST /v1/client/locate` with `{username}`) when username sign-in
+  is on. `signIn(email, password)` keeps sending `email`. `AppConfig.SignIn.username()` exposes
+  `sign_in.username` from the app info.
+- Management: `admin.tokens().verify(appId, token)` (`POST /v1/applications/{appId}/tokens/verify`,
+  returns `TokenVerification`): server only, a fallback for platforms that cannot verify an
+  algorithm locally; `TokenVerifier` stays the default and already verifies ML-DSA-44.
+  `admin.applications().create(..., tokenAlg)` sends `token_alg` (`EdDSA` or `ML-DSA-44`).
+  New `admin.applications().update(appId, ApplicationUpdate)` (`PATCH /v1/applications/{appId}`),
+  with `ApplicationUpdate.builder().usernameSignIn(true)`. New
+  `admin.organization().claimLink()` (`POST /v1/claim-link`, returns `ClaimLink`).
+- New error codes passed through as `FoxLoginException.getCode()`: `required_after_users`,
+  `username_field_off`, `secret_key_in_browser`, `already_claimed`, `not_agent_account`,
+  `claim_not_found`, `agent_sign_ups_closed`.
+- README: an AI agent can start with the MCP server at `https://api.foxlogin.app/mcp` (tool
+  `create_account`, no key).
+
 ## 0.11.0-beta.1 — 2026-12-11
 
 Pre-release. Covers the SDK contract 0.11: hosts and paths come from the discovery document.

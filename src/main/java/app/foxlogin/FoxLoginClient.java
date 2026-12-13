@@ -354,24 +354,7 @@ public final class FoxLoginClient {
         if (known != null) {
             return known;
         }
-        Located located;
-        try {
-            located = post(op("client.locate"), Map.of("email", email), Located.class);
-        } catch (FoxLoginException e) {
-            if ("rate_limited".equals(e.getCode()) || "invalid_publishable_key".equals(e.getCode())) {
-                throw e;
-            }
-            return baseUrl;
-        } catch (RuntimeException e) {
-            return baseUrl;
-        }
-        if (located == null || located.region() == null || located.host() == null) {
-            return baseUrl;
-        }
-        String override = hostOverrides.get(located.region().toUpperCase(Locale.ROOT));
-        String host = override != null ? override : stripSlash(located.host());
-        emailHosts.put(k, host);
-        return host;
+        return locateHost("email", email, k);
     }
 
     /**
@@ -385,9 +368,32 @@ public final class FoxLoginClient {
         if (known != null) {
             return known;
         }
+        return locateHost("phone", phone, k);
+    }
+
+    /**
+     * The region host of the user with this username ({@code POST /v1/client/locate} with
+     * {@code {username}}); asks once per username and caches it. Falls back to the entry host like
+     * {@link #hostForEmail(String)}.
+     */
+    private String hostForUsername(String username) {
+        String k = "username:" + username.strip().toLowerCase(Locale.ROOT);
+        String known = emailHosts.get(k);
+        if (known != null) {
+            return known;
+        }
+        return locateHost("username", username, k);
+    }
+
+    /**
+     * Asks {@code POST /v1/client/locate} with {@code {field: value}} and caches the host under
+     * {@code cacheKey}. Only {@code rate_limited} and {@code invalid_publishable_key} fail; anything
+     * else (an older single-region server, a network error) gives the entry host, not cached.
+     */
+    private String locateHost(String field, String value, String cacheKey) {
         Located located;
         try {
-            located = post(op("client.locate"), Map.of("phone", phone), Located.class);
+            located = post(op("client.locate"), Map.of(field, value), Located.class);
         } catch (FoxLoginException e) {
             if ("rate_limited".equals(e.getCode()) || "invalid_publishable_key".equals(e.getCode())) {
                 throw e;
@@ -401,7 +407,7 @@ public final class FoxLoginClient {
         }
         String override = hostOverrides.get(located.region().toUpperCase(Locale.ROOT));
         String host = override != null ? override : stripSlash(located.host());
-        emailHosts.put(k, host);
+        emailHosts.put(cacheKey, host);
         return host;
     }
 
@@ -915,6 +921,34 @@ public final class FoxLoginClient {
         body.put("email", email);
         body.put("password", password);
         return completeSignIn(op("client.sign_in"), body, hostForEmail(email));
+    }
+
+    /**
+     * Signs in with an email or, where the application's {@code sign_in.username} is on
+     * ({@link AppConfig.SignIn#username()}), a username: sends {@code {identifier, password}}. An
+     * identifier without {@code @} is located by username when username sign-in is on. A wrong or
+     * unknown username fails like a wrong password ({@code 401 invalid_credentials}).
+     * {@link #signIn(String, String)} keeps sending {@code email}.
+     */
+    public SignInResult signInWithIdentifier(String identifier, String password) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("identifier", identifier);
+        body.put("password", password);
+        return completeSignIn(op("client.sign_in"), body, hostForIdentifier(identifier));
+    }
+
+    private String hostForIdentifier(String identifier) {
+        if (identifier == null) {
+            return baseUrl;
+        }
+        if (identifier.contains("@")) {
+            return hostForEmail(identifier);
+        }
+        AppConfig cfg = appConfigOrNull();
+        if (cfg != null && cfg.signIn() != null && cfg.signIn().username()) {
+            return hostForUsername(identifier);
+        }
+        return baseUrl;
     }
 
     /** Emails a sign-in code. Always resolves to {@code {"status": "code_sent"}}. */
