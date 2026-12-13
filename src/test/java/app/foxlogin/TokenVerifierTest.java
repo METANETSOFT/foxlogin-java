@@ -85,7 +85,7 @@ class TokenVerifierTest {
         String token = sign(keyPair.getPrivate(), header, claims("app_1", "https://api.foxlogin.app", now));
 
         TokenVerifier verifier = new TokenVerifier();
-        VerifyOptions opts = VerifyOptions.builder().keys(Map.of(kid, publicKey)).build();
+        VerifyOptions opts = VerifyOptions.builder().keys(Map.of(kid, publicKey)).multiApp(true).build();
 
         SessionClaims claims = verifier.verify(token, opts);
         assertEquals("usr_eu_1", claims.sub());
@@ -141,7 +141,7 @@ class TokenVerifierTest {
         try {
             String jwksUrl = "http://127.0.0.1:" + httpServer.getAddress().getPort() + "/.well-known/jwks.json";
             TokenVerifier verifier = new TokenVerifier();
-            VerifyOptions opts = VerifyOptions.builder().jwksUrl(jwksUrl).build();
+            VerifyOptions opts = VerifyOptions.builder().jwksUrl(jwksUrl).multiApp(true).build();
 
             long now = System.currentTimeMillis() / 1000;
             String tokenV1 = sign(keyPairV1.getPrivate(), Map.of("alg", "EdDSA", "kid", kidV1),

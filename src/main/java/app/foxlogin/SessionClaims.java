@@ -33,6 +33,11 @@ public record SessionClaims(
         String sub,
         String rgn,
         String app,
+        /**
+         * The application this token was issued for (fox-operations#3960). Absent on tokens
+         * signed before this claim existed; {@link TokenVerifier} then falls back to {@code app}.
+         */
+        String aud,
         String sid,
         Map<String, LabelValue> labels,
         long iat,
@@ -53,12 +58,27 @@ public record SessionClaims(
         req = req == null ? List.of() : List.copyOf(req);
     }
 
+    /** The audience to compare against {@link VerifyOptions#applicationId()}: {@code aud}, or
+     * {@code app} for a token signed before {@code aud} existed. */
+    public String audienceOrApp() {
+        return (aud != null && !aud.isEmpty()) ? aud : app;
+    }
+
+    /** Claims with no {@code aud} (the shape before fox-operations#3960). */
+    public SessionClaims(String iss, String sub, String rgn, String app, String sid, Map<String, LabelValue> labels,
+            long iat, long exp, List<String> amr, Long authTime, boolean mfa, Long mfaTime, String email,
+            Boolean emailVerified, String phoneNumber, Boolean phoneNumberVerified, String preferredUsername,
+            List<String> req) {
+        this(iss, sub, rgn, app, null, sid, labels, iat, exp, amr, authTime, mfa, mfaTime, email, emailVerified,
+                phoneNumber, phoneNumberVerified, preferredUsername, req);
+    }
+
     /** Claims without the identifier claims (the shape before flexible sign-in identifiers). */
     public SessionClaims(String iss, String sub, String rgn, String app, String sid, Map<String, LabelValue> labels,
             long iat, long exp, List<String> amr, Long authTime, boolean mfa, Long mfaTime, String email,
             Boolean emailVerified) {
-        this(iss, sub, rgn, app, sid, labels, iat, exp, amr, authTime, mfa, mfaTime, email, emailVerified, null, null,
-                null, List.of());
+        this(iss, sub, rgn, app, null, sid, labels, iat, exp, amr, authTime, mfa, mfaTime, email, emailVerified, null,
+                null, null, List.of());
     }
 
     /** Claims without the authentication facts (the shape before 0.10.0). */

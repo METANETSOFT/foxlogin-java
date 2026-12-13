@@ -8,6 +8,7 @@ public final class VerifyOptions {
 
     private final String jwksUrl;
     private final String applicationId;
+    private final boolean multiApp;
     private final Map<String, PublicKey> keys;
     private final Map<String, VerificationKey> verificationKeys;
     private final String algorithm;
@@ -21,6 +22,7 @@ public final class VerifyOptions {
         this.allowedHosts = b.allowedHosts;
         this.jwksUrl = b.jwksUrl;
         this.applicationId = b.applicationId;
+        this.multiApp = b.multiApp;
         this.keys = b.keys;
         this.verificationKeys = b.verificationKeys;
         this.algorithm = b.algorithm;
@@ -31,9 +33,26 @@ public final class VerifyOptions {
         return jwksUrl;
     }
 
-    /** When set, the token's {@code app} claim must equal this, or verification fails. */
+    /**
+     * Required by default (fox-operations#3960): every application in a region signs with the
+     * same region key, so a valid signature alone never says which application issued a token.
+     * The token's audience ({@code aud}, falling back to the legacy {@code app} claim) must equal
+     * this, or verification fails with {@code wrong_application}. Leave this {@code null} and set
+     * {@link #multiApp()} instead for a backend that deliberately serves more than one of your own
+     * applications and compares the audience itself. Without either, {@link TokenVerifier#verify}
+     * throws {@code missing_application_id}.
+     */
     public String applicationId() {
         return applicationId;
+    }
+
+    /**
+     * Explicitly opts out of the {@link #applicationId()} requirement, for a backend that serves
+     * more than one of its own applications and checks the audience itself. Verification still
+     * runs and returns claims; comparing the audience is the caller's responsibility.
+     */
+    public boolean multiApp() {
+        return multiApp;
     }
 
     /** Inject Ed25519 keys directly (tests, offline), keyed by {@code kid}. Skips any JWKS fetch. */
@@ -93,6 +112,7 @@ public final class VerifyOptions {
     public static final class Builder {
         private String jwksUrl;
         private String applicationId;
+        private boolean multiApp;
         private Map<String, PublicKey> keys;
         private Map<String, VerificationKey> verificationKeys;
         private String algorithm;
@@ -126,6 +146,12 @@ public final class VerifyOptions {
 
         public Builder applicationId(String applicationId) {
             this.applicationId = applicationId;
+            return this;
+        }
+
+        /** Explicitly opts out of the required {@code applicationId} check; see {@link VerifyOptions#multiApp()}. */
+        public Builder multiApp(boolean multiApp) {
+            this.multiApp = multiApp;
             return this;
         }
 

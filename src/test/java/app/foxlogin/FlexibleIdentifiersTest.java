@@ -505,7 +505,7 @@ class FlexibleIdentifiersTest {
         byte[] raw = new byte[32];
         System.arraycopy(encoded, encoded.length - 32, raw, 0, 32);
         PublicKey publicKey = TokenVerifier.buildEd25519PublicKey(Base64.getUrlEncoder().withoutPadding().encodeToString(raw));
-        VerifyOptions opts = VerifyOptions.builder().keys(Map.of("k1", publicKey)).build();
+        VerifyOptions opts = VerifyOptions.builder().keys(Map.of("k1", publicKey)).multiApp(true).build();
         long now = System.currentTimeMillis() / 1000;
 
         Map<String, Object> claims = new LinkedHashMap<>();

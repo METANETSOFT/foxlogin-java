@@ -366,14 +366,14 @@ class DiscoveryTest {
             euOnly.put("issuer", issuer);
             eu.discovery.set(c -> serve(euOnly, "\"d1\"", 300));
             TokenVerifier verifier = new TokenVerifier();
-            VerifyOptions opts = VerifyOptions.builder().discoveryUrl(eu.base()).build();
+            VerifyOptions opts = VerifyOptions.builder().discoveryUrl(eu.base()).multiApp(true).build();
 
             assertEquals("usr_us_1", verifier.verify(token(euKey.getPrivate(), "eu-v1", issuer), opts).sub());
             assertEquals("invalid_token", assertThrows(FoxLoginException.class,
                     () -> verifier.verify(token(euKey.getPrivate(), "eu-v1", "https://api.foxlogin.app"), opts)).getCode());
             // The issuer option still wins over the document.
             assertEquals("usr_us_1", verifier.verify(token(euKey.getPrivate(), "eu-v1", "https://other.example"),
-                    VerifyOptions.builder().discoveryUrl(eu.base()).issuer("https://other.example").build()).sub());
+                    VerifyOptions.builder().discoveryUrl(eu.base()).issuer("https://other.example").multiApp(true).build()).sub());
 
             // A region added later (US): its key is unknown, the document is refreshed, its key set found.
             Map<String, Object> withUs = doc(eu.base(), Map.of("EU", eu.base(), "US", us.baseUrl()), Map.of());
@@ -394,7 +394,7 @@ class DiscoveryTest {
         try (Stub eu = new Stub(Map.of("/.well-known/jwks.json", c -> TestHttpServer.Response.json(200, jwks("eu-v1", euKey))))) {
             Map<String, Object> d = doc(eu.base(), Map.of("EU", eu.base(), "TR", eu.base() + "/down"), Map.of());
             eu.discovery.set(c -> serve(d, "\"d\"", 300));
-            VerifyOptions opts = VerifyOptions.builder().discoveryUrl(eu.base()).build();
+            VerifyOptions opts = VerifyOptions.builder().discoveryUrl(eu.base()).multiApp(true).build();
             assertEquals("usr_us_1", new TokenVerifier().verify(token(euKey.getPrivate(), "eu-v1", "https://api.foxlogin.app"), opts).sub());
         }
     }
@@ -404,7 +404,7 @@ class DiscoveryTest {
         KeyPair euKey = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
         try (Stub eu = new Stub(Map.of("/keys", c -> TestHttpServer.Response.json(200, jwks("eu-v1", euKey))))) {
             eu.discovery.set(DiscoveryTest::unavailable);
-            VerifyOptions opts = VerifyOptions.builder().jwksUrl(eu.base() + "/keys").build();
+            VerifyOptions opts = VerifyOptions.builder().jwksUrl(eu.base() + "/keys").multiApp(true).build();
             assertEquals("usr_us_1", new TokenVerifier().verify(token(euKey.getPrivate(), "eu-v1", "https://api.foxlogin.app"), opts).sub());
             assertEquals(0, eu.discoveryCalls());
         }

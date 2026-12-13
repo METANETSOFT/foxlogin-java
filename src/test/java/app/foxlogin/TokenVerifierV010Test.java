@@ -82,6 +82,7 @@ class TokenVerifierV010Test {
                 .verificationKeys(TokenVerifier.parseJwksKeys(jwksJson()))
                 .algorithm(algorithm)
                 .applicationId(applicationId)
+                .multiApp(applicationId == null)
                 .build();
     }
 
@@ -184,7 +185,7 @@ class TokenVerifierV010Test {
         assertEquals(VerificationKey.ML_DSA_44, keys.get(ML_KID).algorithm());
 
         // Ed25519 keys injected the 0.9 way still work.
-        VerifyOptions jdkKeys = VerifyOptions.builder().keys(Map.of(ED_KID, ed.getPublic())).build();
+        VerifyOptions jdkKeys = VerifyOptions.builder().keys(Map.of(ED_KID, ed.getPublic())).multiApp(true).build();
         assertEquals("usr_eu_1", verifier.verify(token("EdDSA", ED_KID, claims()), jdkKeys).sub());
 
         FoxLoginException notJson = assertThrows(FoxLoginException.class, () -> TokenVerifier.parseJwksKeys("nope"));
@@ -293,7 +294,7 @@ class TokenVerifierV010Test {
         try (TestHttpServer server = new TestHttpServer(Map.of(
                 "/.well-known/jwks.json", call -> TestHttpServer.Response.json(200, jwks)))) {
             String url = server.baseUrl() + "/.well-known/jwks.json";
-            VerifyOptions opts = VerifyOptions.builder().jwksUrl(url).build();
+            VerifyOptions opts = VerifyOptions.builder().jwksUrl(url).multiApp(true).build();
 
             verifier.verify(token("ML-DSA-44", ML_KID, claims()), opts);
             verifier.verify(token("EdDSA", ED_KID, claims()), opts);

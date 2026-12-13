@@ -15,6 +15,9 @@ public final class FoxLoginErrors {
     public static final String LINK_STALE = "link_stale";
     /** 403: the token is a restricted requirements token, not a signed-in session. */
     public static final String REQUIREMENTS_PENDING = "requirements_pending";
+    /** 401: {@code VerifyOptions.applicationId} is required by default (fox-operations#3960) and
+     * was not set; pass it, or {@code multiApp(true)} to opt out explicitly. */
+    public static final String MISSING_APPLICATION_ID = "missing_application_id";
     /** 409: another account holds the value. */
     public static final String IDENTIFIER_TAKEN = "identifier_taken";
     /** 409: identifiers are changed with the identifier endpoints, not with a profile / user update. */

@@ -138,9 +138,16 @@ public final class TokenVerifier {
             throw invalidToken("Malformed claims.");
         }
 
-        if (opts.applicationId() != null && !opts.applicationId().equals(claims.app())) {
-            throw new FoxLoginException(401, "wrong_application",
-                    "The token belongs to another application.", false, null, null, null);
+        if (opts.applicationId() != null) {
+            String got = claims.audienceOrApp();
+            if (got == null || !opts.applicationId().equals(got)) {
+                throw new FoxLoginException(401, "wrong_application",
+                        "The token belongs to another application.", false, null, null, null);
+            }
+        } else if (!opts.multiApp()) {
+            throw new FoxLoginException(401, FoxLoginErrors.MISSING_APPLICATION_ID,
+                    "Pass VerifyOptions.applicationId (or multiApp(true) if this backend deliberately "
+                            + "serves more than one of your applications).", false, null, null, null);
         }
         if (!claims.req().isEmpty()) {
             throw requirementsPending(claims.req());
