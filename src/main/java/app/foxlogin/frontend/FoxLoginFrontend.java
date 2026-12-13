@@ -7,6 +7,10 @@ import app.foxlogin.CodeSentResult;
 import app.foxlogin.DiscoveryDocument;
 import app.foxlogin.FoxLoginException;
 import app.foxlogin.FrontendEngine;
+import app.foxlogin.IdentifierInput;
+import app.foxlogin.LocateResult;
+import app.foxlogin.SignUpOutcome;
+import app.foxlogin.SignUpRequest;
 import app.foxlogin.IpCheck;
 import app.foxlogin.MemorySessionStorage;
 import app.foxlogin.Session;
@@ -41,7 +45,8 @@ import java.util.function.Consumer;
  * an application that does not use a feature does not carry it after R8/ProGuard shrinking:
  * {@code app.foxlogin.frontend.social} ({@code Social}), {@code .magiclink} ({@code MagicLink}),
  * {@code .passkeys} ({@code Passkeys}), {@code .mfa} ({@code Mfa}), {@code .sms} ({@code Sms}),
- * {@code .hosted} ({@code Hosted}), {@code .invitations} ({@code Invitations}).
+ * {@code .hosted} ({@code Hosted}), {@code .invitations} ({@code Invitations}),
+ * {@code .identifiers} ({@code Identifiers}).
  * {@link app.foxlogin.FoxLoginClient} is this client with every feature as a method.
  */
 public final class FoxLoginFrontend {
@@ -313,6 +318,175 @@ public final class FoxLoginFrontend {
         return engine.completeSignIn(engine.op("client.sign_up.complete"), body, engine.hostForEmail(email));
     }
 
+    // ---- sign-up with flexible identifiers ----
+
+    /**
+     * Sign-up with an email, a phone number and/or a username ({@link SignUpRequest}). With an
+     * email or a phone a code is sent ({@code verification_sent}, {@code channel} {@code email}
+     * when an email is given, else {@code phone}; also when the value is taken); finish with
+     * {@link #verifySignUp(IdentifierInput, String)}. A username-only sign-up signs in at once
+     * ({@link SignUpOutcome#signIn()}). Values are checked before anything is sent
+     * ({@code missing_identifier}, {@code invalid_email}, {@code invalid_phone},
+     * {@code invalid_username}, status 0).
+     */
+    public SignUpOutcome signUp(SignUpRequest request) {
+        request.validate();
+        Map<String, Object> body = request.toBody();
+        String host = engine.signUpHost(request.country());
+        FrontendEngine.SignInResponse r;
+        try {
+            r = engine.post(engine.op("client.sign_up"), body, FrontendEngine.SignInResponse.class, host);
+        } catch (FoxLoginException e) {
+            String next = engine.wrongRegionHost(e);
+            if (next == null) {
+                throw e;
+            }
+            host = next;
+            r = engine.post(engine.op("client.sign_up"), body, FrontendEngine.SignInResponse.class, host);
+        }
+        engine.rememberIdentifierHost("email", request.email(), host);
+        engine.rememberIdentifierHost("phone", request.phone(), host);
+        engine.rememberIdentifierHost("username", request.username(), host);
+        boolean sessionShaped = r != null && (r.accessToken() != null || r.mfaToken() != null || r.requirementsToken() != null);
+        if (r == null || "verification_sent".equals(r.status()) || (r.status() == null && !sessionShaped)) {
+            String channel = r != null && r.channel() != null ? r.channel()
+                    : (request.email() != null && !request.email().isEmpty() ? "email" : "phone");
+            return new SignUpOutcome("verification_sent", channel, null);
+        }
+        return new SignUpOutcome("signed_in", null, engine.interpretSignIn(r, host));
+    }
+
+    /** Confirms a sign-up with the code sent to the email or the phone and signs in. */
+    public SignInResult verifySignUp(IdentifierInput who, String code) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        who.putInto(body);
+        body.put("code", code);
+        return engine.completeSignIn(engine.op("client.sign_up.verify"), body, hostFor(who));
+    }
+
+    /** Sign-up in steps, step 1, by email or phone: sends a code. Always {@code verification_sent}. */
+    public StatusResult startSignUp(IdentifierInput who, String country) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        who.putInto(body);
+        body.put("country", country);
+        String host = engine.signUpHost(country);
+        StatusResult result;
+        try {
+            result = engine.post(engine.op("client.sign_up.start"), body, StatusResult.class, host);
+        } catch (FoxLoginException e) {
+            String next = engine.wrongRegionHost(e);
+            if (next == null) {
+                throw e;
+            }
+            host = next;
+            result = engine.post(engine.op("client.sign_up.start"), body, StatusResult.class, host);
+        }
+        engine.rememberIdentifierHost(who.field(), who.value(), host);
+        return result != null ? result : new StatusResult("verification_sent");
+    }
+
+    /** Step 2 (optional): is the code right? Resolves to {@code code_valid}. */
+    public StatusResult checkSignUpCode(IdentifierInput who, String code) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        who.putInto(body);
+        body.put("code", code);
+        return FrontendEngine.orThrowEmpty(engine.post(engine.op("client.sign_up.code"), body, StatusResult.class, hostFor(who)));
+    }
+
+    /**
+     * Step 3: creates the account and signs in. {@code request} names the email or phone the code
+     * went to (and may add a username, password, name, profile); {@code code} is that code. A
+     * username-only sign-up sends no code ({@code null}) and needs {@code country}.
+     */
+    public SignInResult completeSignUp(SignUpRequest request, String code) {
+        FrontendEngine.checkProfilePhone(request.profile());
+        Map<String, Object> body = request.toBody();
+        if (code != null) {
+            body.put("code", code);
+        }
+        String host;
+        if (request.email() != null && !request.email().isEmpty()) {
+            host = engine.hostForEmail(request.email());
+        } else if (request.phone() != null && !request.phone().isEmpty()) {
+            host = engine.hostForPhone(request.phone());
+        } else {
+            host = engine.signUpHost(request.country());
+        }
+        return engine.completeSignIn(engine.op("client.sign_up.complete"), body, host);
+    }
+
+    /**
+     * A guest account (random {@code guest-…} username) in {@code country}'s region; signs in.
+     *
+     * @throws FoxLoginException {@code guest_disabled} (403) unless the application allows guests
+     */
+    public SignInResult signUpAsGuest(String country) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("country", country);
+        return engine.completeSignIn(engine.op("client.sign_up.guest"), body, engine.signUpHost(country));
+    }
+
+    // ---- requirements (restricted sign-ins) ----
+
+    /**
+     * After the user met what a {@link SignInResult.Requirements} asked for: asks the server again.
+     * Signed in ({@link SignInResult.SignedIn}), or still {@code requirements} / MFA setup.
+     *
+     * @throws FoxLoginException {@code requirements_pending} (403) when something is still owed
+     *     ({@code details.requirements})
+     */
+    public SignInResult completeRequirements(String requirementsToken) {
+        String host = engine.requirementsHost(requirementsToken);
+        FrontendEngine.SignInResponse r = FrontendEngine.orThrowEmpty(engine.send(host,
+                engine.op("client.requirements.complete"), Map.of(), requirementsToken, FrontendEngine.SignInResponse.class));
+        return engine.interpretSignIn(r, host);
+    }
+
+    /** The user's profile with a requirements token (to show the missing fields). */
+    public User getRequirementsProfile(String requirementsToken) {
+        return engine.send(engine.requirementsHost(requirementsToken), engine.op("client.profile.get"), null,
+                requirementsToken, User.class);
+    }
+
+    /** Fills in missing fields with a requirements token (nothing is stored locally). */
+    public User updateRequirementsProfile(String requirementsToken, String name, Map<String, Object> profile) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        if (name != null) {
+            body.put("name", name);
+        }
+        if (profile != null) {
+            body.put("profile", profile);
+        }
+        return engine.send(engine.requirementsHost(requirementsToken), engine.op("client.profile.update"), body,
+                requirementsToken, User.class);
+    }
+
+    // ---- locate ----
+
+    /** Where an identifier signs in: {@code {region, host}} ({@code null} values when unknown). */
+    public LocateResult locate(IdentifierInput who) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        who.putInto(body);
+        return engine.post(engine.op("client.locate"), body, LocateResult.class, engine.entryHost());
+    }
+
+    /**
+     * The region host of the account a sign-in box value names (email, phone or username); see
+     * {@link FrontendEngine#hostForIdentifier(String)}. Cached per value.
+     */
+    public String hostForIdentifier(String identifier) {
+        return engine.hostForIdentifier(identifier);
+    }
+
+    private String hostFor(IdentifierInput who) {
+        return switch (who.field()) {
+            case "email" -> engine.hostForEmail(who.value());
+            case "phone" -> engine.hostForPhone(who.value());
+            case "username" -> engine.hostForUsername(who.value());
+            default -> engine.hostForIdentifier(who.value());
+        };
+    }
+
     // ---- sign-in ----
 
     public SignInResult signIn(String email, String password) {
@@ -323,33 +497,31 @@ public final class FoxLoginFrontend {
     }
 
     /**
-     * Signs in with an email or, where the application's {@code sign_in.username} is on, a
-     * username: sends {@code {identifier, password}}.
+     * Signs in with what the user typed in the sign-in box: an email, a phone number or a
+     * username (where the application takes them): sends {@code {identifier, password}}.
      */
     public SignInResult signInWithIdentifier(String identifier, String password) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("identifier", identifier);
         body.put("password", password);
-        return engine.completeSignIn(engine.op("client.sign_in"), body, hostForIdentifier(identifier));
+        return engine.completeSignIn(engine.op("client.sign_in"), body, engine.hostForIdentifier(identifier));
     }
 
-    private String hostForIdentifier(String identifier) {
-        if (identifier == null) {
-            return engine.entryHost();
-        }
-        if (identifier.contains("@")) {
-            return engine.hostForEmail(identifier);
-        }
-        AppConfig cfg;
-        try {
-            cfg = engine.appConfig();
-        } catch (RuntimeException e) {
-            cfg = null;
-        }
-        if (cfg != null && cfg.signIn() != null && cfg.signIn().username()) {
-            return engine.hostForUsername(identifier);
-        }
-        return engine.entryHost();
+    /**
+     * Sends a sign-in code to an email or a phone number typed in the sign-in box
+     * ({@code POST /v1/client/sign_in/code}; email code or SMS by kind). Always {@code code_sent}.
+     */
+    public CodeSentResult sendIdentifierSignInCode(String identifier) {
+        return engine.post(engine.op("client.sign_in.code"), Map.of("identifier", identifier), CodeSentResult.class,
+                engine.hostForIdentifier(identifier));
+    }
+
+    /** Signs in with the code {@link #sendIdentifierSignInCode} sent. */
+    public SignInResult signInWithIdentifierCode(String identifier, String code) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("identifier", identifier);
+        body.put("code", code);
+        return engine.completeSignIn(engine.op("client.sign_in.code.verify"), body, engine.hostForIdentifier(identifier));
     }
 
     /** Emails a sign-in code. Always resolves to {@code {"status": "code_sent"}}. */
@@ -381,6 +553,28 @@ public final class FoxLoginFrontend {
             body.put("redirect_url", redirectUrl);
         }
         return engine.post(engine.op("client.password_reset"), body, CodeSentResult.class, engine.hostForEmail(email));
+    }
+
+    /**
+     * A password reset for a sign-in box value: an email works as before, a phone number gets an
+     * SMS code. Always {@code code_sent}.
+     */
+    public CodeSentResult startPasswordResetWithIdentifier(String identifier, String redirectUrl) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("identifier", identifier);
+        if (redirectUrl != null && !redirectUrl.isEmpty()) {
+            body.put("redirect_url", redirectUrl);
+        }
+        return engine.post(engine.op("client.password_reset"), body, CodeSentResult.class, engine.hostForIdentifier(identifier));
+    }
+
+    /** Sets the new password with the code sent to the email or phone, and signs in. */
+    public SignInResult confirmPasswordResetWithIdentifier(String identifier, String code, String password) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("identifier", identifier);
+        body.put("code", code);
+        body.put("password", password);
+        return engine.completeSignIn(engine.op("client.password_reset.confirm"), body, engine.hostForIdentifier(identifier));
     }
 
     /** Sets the new password with the emailed code, ends all other sessions and signs in. */

@@ -63,6 +63,8 @@ public final class FrontendEngine {
     private final Map<String, String> emailHosts = new ConcurrentHashMap<>();
     /** MFA token -> host that issued it. */
     private final Map<String, String> mfaHosts = new ConcurrentHashMap<>();
+    /** The host that issued each requirements token. */
+    private final Map<String, String> requirementsHosts = new ConcurrentHashMap<>();
     private final Object configLock = new Object();
     private volatile AppConfig config;
     /** Where the deployment's servers are and which one answers which operation. */
@@ -265,6 +267,50 @@ public final class FrontendEngine {
         return locateHost("phone", phone, k);
     }
 
+    /**
+     * Remembers where an identifier lives (after a sign-up went there): {@code kind} is
+     * {@code email}, {@code phone} or {@code username}.
+     */
+    public void rememberIdentifierHost(String kind, String value, String host) {
+        if (value == null || host == null) {
+            return;
+        }
+        switch (kind) {
+            case "email" -> rememberEmailHost(value, host);
+            case "phone" -> {
+                String normalized = Validators.normalizePhone(value);
+                emailHosts.put("phone:" + (normalized != null ? normalized : value.strip()), host);
+            }
+            case "username" -> emailHosts.put("username:" + value.strip().toLowerCase(Locale.ROOT), host);
+            default -> {
+            }
+        }
+    }
+
+    /**
+     * The region host of the account a sign-in box value names: an email, a phone number (also a
+     * national number when the application sets {@code identifiers.default_calling_code}) or a
+     * username (located only when the application takes usernames; the entry host otherwise).
+     */
+    public String hostForIdentifier(String identifier) {
+        if (identifier == null) {
+            return entryHost();
+        }
+        AppConfig cfg = appConfigOrNull();
+        String cc = cfg != null && cfg.identifiers() != null ? cfg.identifiers().defaultCallingCode() : null;
+        String[] parsed = Validators.identifierKind(identifier, cc);
+        switch (parsed[0]) {
+            case "email":
+                return hostForEmail(parsed[1]);
+            case "phone":
+                return hostForPhone(parsed[1]);
+            default:
+                boolean usernames = cfg != null && ((cfg.signIn() != null && cfg.signIn().username())
+                        || (cfg.identifiers() != null && cfg.identifiers().enabled("username")));
+                return usernames ? hostForUsername(parsed[1]) : entryHost();
+        }
+    }
+
     /** The region host of the user with this username (asks {@code locate} once per username). */
     public String hostForUsername(String username) {
         String k = "username:" + username.strip().toLowerCase(Locale.ROOT);
@@ -315,6 +361,11 @@ public final class FrontendEngine {
     /** The host that issued an MFA token (the entry host when unknown). */
     public String mfaHost(String mfaToken) {
         return mfaHosts.getOrDefault(mfaToken, entryHost());
+    }
+
+    /** The host that issued a requirements token (the entry host when unknown). */
+    public String requirementsHost(String requirementsToken) {
+        return requirementsHosts.getOrDefault(requirementsToken, entryHost());
     }
 
     /** Forgets an MFA token once its sign-in finished. */
@@ -639,7 +690,26 @@ public final class FrontendEngine {
      * {@link SignInResult.SignedIn}) or {@code mfa_required} / {@code mfa_setup_required}.
      */
     public SignInResult completeSignIn(Operation op, Map<String, Object> body, String host) {
-        SignInResponse r = post(op, body, SignInResponse.class, host);
+        SignInResponse r = orThrowEmpty(post(op, body, SignInResponse.class, host));
+        return interpretSignIn(r, host);
+    }
+
+    /**
+     * Interprets a sign-in-shaped answer from {@code host}: a session (stored,
+     * {@link SignInResult.SignedIn}), {@code mfa_required} / {@code mfa_setup_required}, or
+     * {@code requirements} (nothing stored: a restricted token is never a session).
+     */
+    public SignInResult interpretSignIn(SignInResponse r, String host) {
+        if ("requirements".equals(r.status())
+                || (r.requirementsToken() != null && !r.requirementsToken().isEmpty())) {
+            String token = r.requirementsToken() != null && !r.requirementsToken().isEmpty()
+                    ? r.requirementsToken() : r.accessToken();
+            String rHost = r.user() != null && r.user().region() != null ? hostOf(r.user().region()) : host;
+            if (token != null) {
+                requirementsHosts.put(token, rHost);
+            }
+            return new SignInResult.Requirements(r.requirements(), r.details(), token, r.expiresIn(), r.user());
+        }
         if ("mfa_required".equals(r.status())) {
             mfaHosts.put(r.mfaToken(), host);
             return new SignInResult.MfaRequired(r.mfaToken(), r.factors());
@@ -811,9 +881,12 @@ public final class FrontendEngine {
     record Located(String region, String host) {
     }
 
-    /** Either a full {@link Session} or {@code {"status":"mfa_required","mfa_token"}}. */
+    /**
+     * Either a full {@link Session}, {@code {"status":"mfa_required","mfa_token"}} or
+     * {@code {"status":"requirements", requirements, details, requirements_token}}. Internal.
+     */
     @JsonIgnoreProperties(ignoreUnknown = true)
-    record SignInResponse(
+    public record SignInResponse(
             String status,
             User user,
             @JsonProperty("mfa_token") String mfaToken,
@@ -822,6 +895,10 @@ public final class FrontendEngine {
             @JsonProperty("access_token") String accessToken,
             @JsonProperty("refresh_token") String refreshToken,
             @JsonProperty("token_type") String tokenType,
-            @JsonProperty("expires_in") long expiresIn) {
+            @JsonProperty("expires_in") long expiresIn,
+            List<String> requirements,
+            Map<String, Object> details,
+            @JsonProperty("requirements_token") String requirementsToken,
+            String channel) {
     }
 }

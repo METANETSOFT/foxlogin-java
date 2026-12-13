@@ -4,6 +4,57 @@ All notable changes to the Fox Login Java SDK are documented here.
 
 ## Unreleased
 
+### Flexible sign-in identifiers
+
+A user signs in with an email, a phone number (E.164) or a username; email can be absent.
+
+**Breaking changes**
+
+- `SignInResult` has a new case, `SignInResult.Requirements` (`status: "requirements"`): a
+  restricted sign-in that owes `data_required`, `verification_required` or `mfa_setup_required`.
+  Nothing is stored for it. Exhaustive `switch`es over the sealed `SignInResult` need the new case.
+- `User.email()` may be `null` (phone- or username-only users).
+- `TokenVerifier.verify` (and `FoxLoginServer.verifyToken`) rejects a token with a non-empty `req`
+  claim with `403 requirements_pending`; `admin.tokens().verify` does the same.
+- `User`, `SessionClaims`, `AppConfig` and `AppConfig.CustomField` records gained components (the
+  previous constructors stay as overloads).
+- Sign-up no longer takes labels (the server answers `400 labels_not_allowed`; this SDK never
+  sent them). `GET /v1/client/app` no longer returns `label_groups`.
+- The server refuses changing `email` / `phone` / `username` through `updateProfile` or a
+  management user update (`409 identifier_change_required`).
+
+**Added**
+
+- Models: `User.phone()`, `phoneVerified()`, `username()`, `identifiers()` (`Identifier`:
+  id, kind, value, verified, verifiedAt, primary, source, state), `frozen()`,
+  `identifierChange()`. `SessionClaims.phoneNumber()`, `phoneNumberVerified()`,
+  `preferredUsername()`, `req()`. `AppConfig.identifiers()` (modes per kind, `guest`,
+  `defaultCallingCode`); `FieldRule.effectiveMode()` reads `on` as `optional`;
+  `CustomField.offSince()`.
+- Frontend: `signUp(SignUpRequest)` → `SignUpOutcome` (`verification_sent` with `channel`, or an
+  immediate sign-in for username-only), `verifySignUp` / `startSignUp` / `checkSignUpCode` with
+  `IdentifierInput`, `completeSignUp(SignUpRequest, code)`, `signUpAsGuest(country)`,
+  `sendIdentifierSignInCode` / `signInWithIdentifierCode` (`/v1/client/sign_in/code[/verify]`),
+  `startPasswordResetWithIdentifier` / `confirmPasswordResetWithIdentifier`, `locate(IdentifierInput)`,
+  `hostForIdentifier(identifier)` (sign-in box rule, `Validators.identifierKind`),
+  `completeRequirements(token)`, `getRequirementsProfile` / `updateRequirementsProfile`.
+  `signInWithIdentifier` now also locates phone numbers.
+- Identifier management (`app.foxlogin.frontend.identifiers.Identifiers`, also on
+  `FoxLoginClient`): `listIdentifiers`, `startIdentifierChange`, `submitOldCode`,
+  `passkeyOptionsForChange`, `submitFactor(StrongFactor)`, `confirmIdentifierChange`,
+  `resendIdentifierChangeCode`, `cancelIdentifierChange`, `makeIdentifierPrimary`,
+  `disputeIdentifierChange`, `restoreIdentifierDispute`.
+- Management: `users().create(appId, UserCreate)`, `users().setLabels`,
+  `users().listIdentifiers` / `addIdentifier` / `updateIdentifier` / `deleteIdentifier` /
+  `unfreeze` (`ManagedIdentifierResult`, `202 approval_requested`), `links().verify`.
+- `FoxLoginErrors`: constants for `strong_factor_required`, `link_stale`,
+  `requirements_pending`, `identifier_taken`, `identifier_change_required`, `last_identifier`,
+  `required_identifier`, `identifiers_frozen`, `labels_not_allowed`, `guest_disabled`,
+  `missing_identifier`, `plan_limit`, `custom_field_not_deletable`, `invalid_phone`,
+  `invalid_username`.
+
+### Other
+
 - **Frontend and server entry points.** `app.foxlogin.frontend.FoxLoginFrontend` is the core
   client (configuration, sign-up, password and email-code sign-in, password reset, `verifyMfa`,
   tokens, profile, sign-out, checks, discovery). Features are separate packages of static functions

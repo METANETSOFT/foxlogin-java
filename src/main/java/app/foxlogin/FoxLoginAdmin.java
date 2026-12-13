@@ -39,6 +39,7 @@ public class FoxLoginAdmin {
     private final Providers providers = new Providers();
     private final Tokens tokens = new Tokens();
     private final Organization organization = new Organization();
+    private final Links links = new Links();
     /** Where the Management API is and which path each operation has. */
     private final Discovery discovery;
 
@@ -165,6 +166,11 @@ public class FoxLoginAdmin {
     }
 
     /** Calls about the organization of an organization API key ({@code fk_live_…}). */
+    /** {@code admin.links().verify(token, …)}: checks a Fox Login link token is not stale. */
+    public Links links() {
+        return links;
+    }
+
     public Organization organization() {
         return organization;
     }
@@ -317,6 +323,75 @@ public class FoxLoginAdmin {
             body.put("password", password);
             body.put("email_verified", emailVerified);
             return call("users.create", Discovery.params("app_id", appId), body, User.class);
+        }
+
+        /**
+         * Creates a user with an email, a phone number and/or a username ({@link UserCreate}).
+         *
+         * @throws FoxLoginException {@code missing_identifier} (400), {@code identifier_taken} (409)
+         */
+        public User create(String appId, UserCreate user) {
+            return orThrowEmpty(call("users.create", Discovery.params("app_id", appId), user.toBody(), User.class));
+        }
+
+        /**
+         * Replaces all of the user's labels ({@code PUT …/users/{user_id}/labels}); an empty map
+         * removes them. Each value is a string, a list of strings or a {@link LabelValue}. End
+         * users cannot pick labels at sign-up: show the choices in your app and call this from
+         * your backend.
+         *
+         * @return the labels after the change
+         */
+        public Map<String, LabelValue> setLabels(String appId, String userId, Map<String, ?> labels) {
+            Map<String, LabelValue> body = LabelValue.mapOf(labels != null ? labels : Map.of());
+            Map<String, Object> out = rawCall("users.labels.set", Discovery.params("app_id", appId, "user_id", userId), body);
+            return out.isEmpty() ? body : LabelValue.mapOf(out);
+        }
+
+        /** The user's identifiers (every kind, with verified / primary / source / state). */
+        public List<Identifier> listIdentifiers(String appId, String userId) {
+            Map<String, Object> raw = rawCall("users.identifiers.list", Discovery.params("app_id", appId, "user_id", userId), null);
+            Object list = raw.containsKey("identifiers") ? raw.get("identifiers") : raw.get("data");
+            if (list == null) {
+                return List.of();
+            }
+            return mapper.convertValue(list, mapper.getTypeFactory().constructCollectionType(List.class, Identifier.class));
+        }
+
+        /**
+         * Adds an identifier as the owner ({@code kind} {@code email}, {@code phone} or
+         * {@code username}). It starts unverified unless {@code verified}; existing channels are
+         * notified first.
+         */
+        public ManagedIdentifierResult addIdentifier(String appId, String userId, String kind, String value, Boolean verified) {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("kind", kind);
+            body.put("value", value);
+            if (verified != null) {
+                body.put("verified", verified);
+            }
+            return managed(rawCall("users.identifiers.create", Discovery.params("app_id", appId, "user_id", userId), body));
+        }
+
+        /** Changes an identifier as the owner: {@code changes} such as {@code value}, {@code verified}, {@code primary}. */
+        public ManagedIdentifierResult updateIdentifier(String appId, String userId, String identifierId, Map<String, Object> changes) {
+            return managed(rawCall("users.identifiers.update",
+                    Discovery.params("app_id", appId, "user_id", userId, "identifier_id", identifierId), changes));
+        }
+
+        /**
+         * Removes an identifier as the owner.
+         *
+         * @throws FoxLoginException {@code last_identifier} / {@code required_identifier} (409)
+         */
+        public ManagedIdentifierResult deleteIdentifier(String appId, String userId, String identifierId) {
+            return managed(rawCall("users.identifiers.delete",
+                    Discovery.params("app_id", appId, "user_id", userId, "identifier_id", identifierId), null));
+        }
+
+        /** Lifts a dispute freeze on the user's identifiers. */
+        public ManagedIdentifierResult unfreeze(String appId, String userId) {
+            return managed(rawCall("users.unfreeze", Discovery.params("app_id", appId, "user_id", userId), Map.of()));
         }
 
         public User get(String appId, String userId) {
@@ -472,12 +547,69 @@ public class FoxLoginAdmin {
          * {@code POST /v1/applications/{app_id}/tokens/verify}, scope {@code users:read}. Like
          * local verification, it does not check whether the session was revoked.
          *
-         * @throws FoxLoginException {@code 401} when the token is not valid
+         * @throws FoxLoginException {@code 401} when the token is not valid; {@code 403
+         *     requirements_pending} for a restricted requirements token
          */
         public TokenVerification verify(String appId, String token) {
-            return orThrowEmpty(call("applications.tokens.verify", Discovery.params("app_id", appId), Map.of("token", token),
-                    TokenVerification.class));
+            TokenVerification v = orThrowEmpty(call("applications.tokens.verify", Discovery.params("app_id", appId),
+                    Map.of("token", token), TokenVerification.class));
+            // A requirements token is never a signed-in session (the server refuses it too).
+            if (v.claims().get("req") instanceof List<?> req && !req.isEmpty()) {
+                throw TokenVerifier.requirementsPending(req.stream().map(String::valueOf).toList());
+            }
+            return v;
         }
+    }
+
+    /** {@code admin.links()}: Fox Login link tokens. */
+    public final class Links {
+
+        private Links() {
+        }
+
+        /**
+         * {@code POST /v1/links/verify} (secret key only): whether a link token still points at
+         * the same user and value. {@code expectEmail} / {@code expectUserId} (may be {@code null})
+         * also require that address / user.
+         *
+         * @throws FoxLoginException {@code link_stale} (410) when the value or the user changed
+         */
+        public LinkVerification verify(String token, String expectEmail, String expectUserId) {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("token", token);
+            if (expectEmail != null) {
+                body.put("expect_email", expectEmail);
+            }
+            if (expectUserId != null) {
+                body.put("expect_user_id", expectUserId);
+            }
+            return orThrowEmpty(call("links.verify", null, body, LinkVerification.class));
+        }
+
+        /** {@link #verify(String, String, String)} without expectations. */
+        public LinkVerification verify(String token) {
+            return verify(token, null, null);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> rawCall(String operation, Map<String, ?> params, Object body) {
+        Map<String, Object> raw = call(operation, params, body, Map.class);
+        return raw != null ? raw : Map.of();
+    }
+
+    @SuppressWarnings("unchecked")
+    private ManagedIdentifierResult managed(Map<String, Object> raw) {
+        String status = raw.get("status") instanceof String st ? st : null;
+        Map<String, Object> request = raw.get("request") instanceof Map<?, ?> m ? (Map<String, Object>) m : null;
+        Identifier identifier = null;
+        Object idn = raw.get("identifier");
+        if (idn instanceof Map<?, ?>) {
+            identifier = mapper.convertValue(idn, Identifier.class);
+        } else if (raw.get("id") instanceof String && raw.get("kind") instanceof String) {
+            identifier = mapper.convertValue(raw, Identifier.class);
+        }
+        return new ManagedIdentifierResult(status, request, identifier, raw);
     }
 
     /** {@code admin.organization()}: needs an organization API key ({@code fk_live_…}). */

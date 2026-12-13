@@ -19,6 +19,13 @@ import java.util.Map;
  * @param mfaTime       when the second factor was last used (Unix seconds), or {@code null}
  * @param email         the user's email address, or {@code null}
  * @param emailVerified whether the address is verified, or {@code null}
+ * @param phoneNumber         the user's phone number (E.164) when the application puts identifiers
+ *                            in tokens, or {@code null}
+ * @param phoneNumberVerified whether the phone number is verified, or {@code null}
+ * @param preferredUsername   the user's username, or {@code null}
+ * @param req                 open requirements of a restricted (requirements) token; empty on a
+ *                            normal session token. {@link TokenVerifier} refuses a token with
+ *                            requirements ({@code requirements_pending}).
  */
 @JsonIgnoreProperties(ignoreUnknown = true)
 public record SessionClaims(
@@ -35,10 +42,23 @@ public record SessionClaims(
         boolean mfa,
         @JsonProperty("mfa_time") Long mfaTime,
         String email,
-        @JsonProperty("email_verified") Boolean emailVerified) {
+        @JsonProperty("email_verified") Boolean emailVerified,
+        @JsonProperty("phone_number") String phoneNumber,
+        @JsonProperty("phone_number_verified") Boolean phoneNumberVerified,
+        @JsonProperty("preferred_username") String preferredUsername,
+        List<String> req) {
 
     public SessionClaims {
         amr = amr == null ? List.of() : List.copyOf(amr);
+        req = req == null ? List.of() : List.copyOf(req);
+    }
+
+    /** Claims without the identifier claims (the shape before flexible sign-in identifiers). */
+    public SessionClaims(String iss, String sub, String rgn, String app, String sid, Map<String, LabelValue> labels,
+            long iat, long exp, List<String> amr, Long authTime, boolean mfa, Long mfaTime, String email,
+            Boolean emailVerified) {
+        this(iss, sub, rgn, app, sid, labels, iat, exp, amr, authTime, mfa, mfaTime, email, emailVerified, null, null,
+                null, List.of());
     }
 
     /** Claims without the authentication facts (the shape before 0.10.0). */

@@ -2,6 +2,7 @@ package app.foxlogin;
 
 import app.foxlogin.frontend.FoxLoginFrontend;
 import app.foxlogin.frontend.hosted.Hosted;
+import app.foxlogin.frontend.identifiers.Identifiers;
 import app.foxlogin.frontend.invitations.Invitations;
 import app.foxlogin.frontend.magiclink.MagicLink;
 import app.foxlogin.frontend.mfa.Mfa;
@@ -195,6 +196,125 @@ public final class FoxLoginClient {
 
     public SignUpResult signUp(String email, String password, String country, String name, Map<String, Object> profile) {
         return new SignUpResult(core.signUp(email, password, country, name, profile).status());
+    }
+
+    /** See {@link FoxLoginFrontend#signUp(SignUpRequest)}. */
+    public SignUpOutcome signUp(SignUpRequest request) {
+        return core.signUp(request);
+    }
+
+    /** See {@link FoxLoginFrontend#verifySignUp(IdentifierInput, String)}. */
+    public SignInResult verifySignUp(IdentifierInput who, String code) {
+        return core.verifySignUp(who, code);
+    }
+
+    public StatusResult startSignUp(IdentifierInput who, String country) {
+        return core.startSignUp(who, country);
+    }
+
+    public StatusResult checkSignUpCode(IdentifierInput who, String code) {
+        return core.checkSignUpCode(who, code);
+    }
+
+    public SignInResult completeSignUp(SignUpRequest request, String code) {
+        return core.completeSignUp(request, code);
+    }
+
+    /** See {@link FoxLoginFrontend#signUpAsGuest(String)}. */
+    public SignInResult signUpAsGuest(String country) {
+        return core.signUpAsGuest(country);
+    }
+
+    public CodeSentResult sendIdentifierSignInCode(String identifier) {
+        return core.sendIdentifierSignInCode(identifier);
+    }
+
+    public SignInResult signInWithIdentifierCode(String identifier, String code) {
+        return core.signInWithIdentifierCode(identifier, code);
+    }
+
+    public CodeSentResult startPasswordResetWithIdentifier(String identifier, String redirectUrl) {
+        return core.startPasswordResetWithIdentifier(identifier, redirectUrl);
+    }
+
+    public SignInResult confirmPasswordResetWithIdentifier(String identifier, String code, String password) {
+        return core.confirmPasswordResetWithIdentifier(identifier, code, password);
+    }
+
+    public LocateResult locate(IdentifierInput who) {
+        return core.locate(who);
+    }
+
+    public String hostForIdentifier(String identifier) {
+        return core.hostForIdentifier(identifier);
+    }
+
+    /** See {@link FoxLoginFrontend#completeRequirements(String)}. */
+    public SignInResult completeRequirements(String requirementsToken) {
+        return core.completeRequirements(requirementsToken);
+    }
+
+    public User getRequirementsProfile(String requirementsToken) {
+        return core.getRequirementsProfile(requirementsToken);
+    }
+
+    public User updateRequirementsProfile(String requirementsToken, String name, Map<String, Object> profile) {
+        return core.updateRequirementsProfile(requirementsToken, name, profile);
+    }
+
+    // ---- identifiers (app.foxlogin.frontend.identifiers.Identifiers) ----
+
+    public IdentifierList listIdentifiers() {
+        return Identifiers.listIdentifiers(core);
+    }
+
+    public IdentifierChange startIdentifierChange(String action, String kind, String identifierId, String value) {
+        return Identifiers.startIdentifierChange(core, action, kind, identifierId, value);
+    }
+
+    public IdentifierChange startIdentifierChange(String action, String kind, String identifierId, String value,
+            String requirementsToken) {
+        return Identifiers.startIdentifierChange(core, action, kind, identifierId, value, requirementsToken);
+    }
+
+    public IdentifierChange submitOldCode(String changeId, String code) {
+        return Identifiers.submitOldCode(core, changeId, code);
+    }
+
+    public PasskeyChallenge passkeyOptionsForChange(String changeId) {
+        return Identifiers.passkeyOptionsForChange(core, changeId);
+    }
+
+    public IdentifierChange submitFactor(String changeId, StrongFactor factor) {
+        return Identifiers.submitFactor(core, changeId, factor);
+    }
+
+    public IdentifierChangeResult confirmIdentifierChange(String changeId, String code) {
+        return Identifiers.confirmIdentifierChange(core, changeId, code);
+    }
+
+    public IdentifierChangeResult confirmIdentifierChange(String changeId, String code, String requirementsToken) {
+        return Identifiers.confirmIdentifierChange(core, changeId, code, requirementsToken);
+    }
+
+    public IdentifierChange resendIdentifierChangeCode(String changeId) {
+        return Identifiers.resendIdentifierChangeCode(core, changeId);
+    }
+
+    public void cancelIdentifierChange(String changeId) {
+        Identifiers.cancelIdentifierChange(core, changeId);
+    }
+
+    public IdentifierList makeIdentifierPrimary(String identifierId) {
+        return Identifiers.makeIdentifierPrimary(core, identifierId);
+    }
+
+    public Map<String, Object> disputeIdentifierChange(String token) {
+        return Identifiers.disputeIdentifierChange(core, token);
+    }
+
+    public IdentifierChangeResult restoreIdentifierDispute(String disputeId, StrongFactor factor) {
+        return Identifiers.restoreIdentifierDispute(core, disputeId, factor);
     }
 
     public AppConfig getAppConfig() {

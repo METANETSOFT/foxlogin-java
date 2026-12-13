@@ -135,6 +135,80 @@ call goes to the user's region. A wrong or unknown username fails like a wrong p
 SignInResult result = fox.signInWithIdentifier("ada", "s3cret!"); // or "ada@example.com"
 ```
 
+### Email, phone or username (flexible sign-in identifiers)
+
+A user signs in with an email, a phone number (E.164) or a username; the email may be missing
+(`User.email()` is `null`, see `phone()`, `username()` and `identifiers()`). The sign-in box rule
+is the server's (`Validators.identifierKind`): `@` → email, `+` and digits → phone, a national
+number → phone when the application sets `identifiers.default_calling_code`, else username.
+`fox.getAppConfig().identifiers()` says which kinds sign-up takes (`off`, `optional`,
+`required`), whether guests are allowed and the calling code (`label_groups` is gone).
+
+```java
+// One-call sign-up: a code goes to the email (if given) or the phone.
+SignUpOutcome out = fox.signUp(SignUpRequest.builder("TR").phone("+905321234567").password("s3cret!").build());
+if (out.verificationSent()) {                       // out.channel(): "email" | "phone"
+    fox.verifySignUp(IdentifierInput.phone("+905321234567"), "123456");
+}
+// Username only: signed in at once (out.signIn()).
+fox.signUp(SignUpRequest.builder("DE").username("ada").password("s3cret!").build());
+fox.signUpAsGuest("DE");                              // 403 guest_disabled unless the app allows guests
+
+fox.signInWithIdentifier("0532 123 45 67", "s3cret!"); // email, phone or username
+fox.sendIdentifierSignInCode("+905321234567");          // POST /v1/client/sign_in/code (email code or SMS)
+fox.signInWithIdentifierCode("+905321234567", "111111");
+fox.startPasswordResetWithIdentifier("+905321234567", null); // phone: SMS code
+fox.confirmPasswordResetWithIdentifier("+905321234567", "222222", "n3w-pass");
+String host = fox.hostForIdentifier("ada");             // region host (locate), cached
+```
+
+Sign-up steps take an `IdentifierInput` (`email`, `phone`, `username` or `identifier`):
+`startSignUp(who, country)`, `checkSignUpCode(who, code)`, `completeSignUp(SignUpRequest, code)`.
+Users cannot pick labels at sign-up any more (`400 labels_not_allowed`): see "Let users choose a
+label" under the Management API.
+
+### Requirements (a restricted sign-in)
+
+A right password can still owe something: missing required fields (`data_required`), an
+identifier to add or verify (`verification_required`), 2FA setup (`mfa_setup_required`). Then
+the sign-in returns `SignInResult.Requirements` and stores **nothing**: its
+`requirementsToken()` works only for the profile, identifier add / verify, and
+`completeRequirements`; every other call and every server verifier answers
+`403 requirements_pending`.
+
+```java
+if (result instanceof SignInResult.Requirements req) {
+    req.fields();       // missing field keys       (details.fields)
+    req.identifiers();  // identifier kinds to add  (details.identifiers)
+    req.verify();       // values to verify         (details.verify)
+    fox.updateRequirementsProfile(req.requirementsToken(), "Ada", Map.of("team", "core"));
+    SignInResult done = fox.completeRequirements(req.requirementsToken()); // SignedIn, or Requirements again
+}
+```
+
+### Managing identifiers (add, change, delete)
+
+Any change needs a strong factor enrolled (authenticator app, passkey or recovery codes), else
+`403 strong_factor_required` (`details.factors`). A change runs in steps: a code to the old value,
+the strong factor (SMS / email codes never count), and a code to the new value.
+
+```java
+IdentifierList list = fox.listIdentifiers();     // identifiers, factors, frozen
+IdentifierChange c = fox.startIdentifierChange("change", "email", "idn_…", "new@example.com");
+fox.submitOldCode(c.id(), "111111");             // when c.nextStep() is "old_code"
+fox.submitFactor(c.id(), StrongFactor.totp("222222")); // or recoveryCode(…), passkey(token, credential)
+fox.confirmIdentifierChange(c.id(), "333333");   // the code sent to the new value
+fox.makeIdentifierPrimary("idn_…");
+fox.disputeIdentifierChange(tokenFromNotice);    // "this wasn't me": freezes (423 identifiers_frozen)
+fox.restoreIdentifierDispute("dsp_…", StrongFactor.totp("444444"));
+```
+
+Also `resendIdentifierChangeCode`, `cancelIdentifierChange`, `passkeyOptionsForChange`; the same
+functions are `app.foxlogin.frontend.identifiers.Identifiers`. Errors: `last_identifier`,
+`required_identifier`, `identifier_taken` (409), `plan_limit` (402), `identifiers_frozen` (423).
+`updateProfile` can no longer change `phone` / `username` / `email`
+(`409 identifier_change_required`).
+
 ### Passwordless sign-in and password reset
 
 ```java
@@ -519,6 +593,32 @@ Also in 0.10:
 | `admin.providers().list(appId)` / `get(appId, provider)` | `GET /v1/applications/{appId}/providers[/{provider}]` |
 | `admin.providers().update(appId, provider, ProviderUpdate)` | `PUT /v1/applications/{appId}/providers/{provider}` |
 
+Flexible sign-in identifiers:
+
+| Method | HTTP |
+|---|---|
+| `admin.users().create(appId, UserCreate.builder(country).phone(…).username(…).build())` | `POST /v1/applications/{appId}/users` (email, phone, username, `email_verified`, `phone_verified`; at least one identifier) |
+| `admin.users().setLabels(appId, userId, labels)` | `PUT /v1/applications/{appId}/users/{userId}/labels` |
+| `admin.users().listIdentifiers(appId, userId)` | `GET …/users/{userId}/identifiers` |
+| `admin.users().addIdentifier(appId, userId, kind, value, verified)` | `POST …/users/{userId}/identifiers` |
+| `admin.users().updateIdentifier(appId, userId, id, changes)` / `deleteIdentifier(appId, userId, id)` | `PATCH` / `DELETE …/identifiers/{id}` |
+| `admin.users().unfreeze(appId, userId)` | `POST …/users/{userId}/unfreeze` |
+| `admin.links().verify(token, expectEmail, expectUserId)` | `POST /v1/links/verify` (`410 link_stale`) |
+
+The owner identifier calls return `ManagedIdentifierResult`: a Support member's key creates an
+approval request instead (`202`, `approvalRequested()`, `request()`). A user update can no
+longer change identifiers (`409 identifier_change_required`).
+
+**Let users choose a label.** End users cannot pick labels at sign-up any more. Show the choices
+in your app, send the choice to your backend, and set it there with the secret key:
+
+```java
+// your backend, after checking the user's session token
+FoxLoginServer server = FoxLoginServer.builder(System.getenv("FOXLOGIN_SECRET_KEY")).build();
+SessionClaims claims = FoxLoginServer.verifyToken(bearer);
+server.users().setLabels("app_…", claims.sub(), Map.of("plan", choice));
+```
+
 Also in 0.11:
 
 | Method | HTTP |
@@ -628,6 +728,12 @@ Every failed call throws `FoxLoginException` (unchecked), with:
   `step_up_required`, `network_error`, `unknown_operation`, `operation_not_callable`;
   since 0.11 also `required_after_users`, `username_field_off`, `secret_key_in_browser`,
   `already_claimed`, `not_agent_account`, `claim_not_found`, `agent_sign_ups_closed`).
+  Flexible identifiers add constants in `FoxLoginErrors`: `strong_factor_required` (403,
+  `details.factors`), `link_stale` (410), `requirements_pending` (403), `identifier_taken`,
+  `identifier_change_required`, `last_identifier`, `required_identifier` (409),
+  `identifiers_frozen` (423), `labels_not_allowed` (400), `guest_disabled` (403),
+  `missing_identifier` (400), `plan_limit` (402), `custom_field_not_deletable` (422),
+  `invalid_phone`, `invalid_username`.
 - `isRetryable()`, `getRetryAfter()` (seconds, from `Retry-After`), `getRegion()`, `getDetails()`.
 
 ## Building

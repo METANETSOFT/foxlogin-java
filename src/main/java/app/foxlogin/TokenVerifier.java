@@ -142,7 +142,21 @@ public final class TokenVerifier {
             throw new FoxLoginException(401, "wrong_application",
                     "The token belongs to another application.", false, null, null, null);
         }
+        if (!claims.req().isEmpty()) {
+            throw requirementsPending(claims.req());
+        }
         return claims;
+    }
+
+    /**
+     * {@code 403 requirements_pending}: the token is a restricted (requirements) token, issued while
+     * the user still owes something (missing fields, an unverified identifier, 2FA setup). It is
+     * never a signed-in session; {@code details.requirements} lists what is owed.
+     */
+    public static FoxLoginException requirementsPending(List<String> requirements) {
+        return new FoxLoginException(403, FoxLoginErrors.REQUIREMENTS_PENDING,
+                "This sign-in still has requirements to meet; the token only works for meeting them.", false, null, null,
+                Map.of("requirements", List.copyOf(requirements)));
     }
 
     /**
