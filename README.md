@@ -30,6 +30,60 @@ Gradle: `repositories { maven { url "https://jitpack.io" } }` and
 `implementation "com.github.METANETSOFT:foxlogin-java:v0.11.0-beta.2"`. (Built locally with `mvn install`,
 the coordinates are `app.foxlogin:foxlogin:0.11.0-beta.2`.) 0.11.0-beta.2 is a pre-release.
 
+## Two entry points: frontend and server
+
+| Import | Runs in | Key | What it has |
+|---|---|---|---|
+| `app.foxlogin.frontend.FoxLoginFrontend` | browser / mobile / desktop app | publishable `pk_live_…` | the core client: configuration, sign-up (one call and in steps), password and email-code sign-in, password reset, the second step with a code (`verifyMfa`), tokens and refresh, profile, sign-out, locate / availability / IP checks, discovery and `request` |
+| `app.foxlogin.frontend.<feature>.<Feature>` | browser / app | publishable | one feature each, see below |
+| `app.foxlogin.server.FoxLoginServer` | your backend only | secret `sk_live_…` or organization `fk_live_…` | the Management API client (`FoxLoginAdmin` under its server name) and token verification (`FoxLoginServer.verifyToken`) |
+
+Each feature is a class of static functions that take the core client first. Use only the ones
+the application needs: with R8 or ProGuard shrinking (Android, or a shrunk desktop build) the
+classes of features it never calls are left out of the app. The core does not reference any
+feature class, nor the server side.
+
+| Package | Class | Functions |
+|---|---|---|
+| `app.foxlogin.frontend.social` | `Social` | `oauthSignInUrl` (Google, Microsoft, GitHub, Apple), `googleSignInUrl`, `handleRedirect` (social returns only), `exchangeGoogleCode`, `completeGoogleSignUp` |
+| `app.foxlogin.frontend.magiclink` | `MagicLink` | `sendMagicLink`, `handleMagicLinkRedirect`, `signInWithMagicLink` |
+| `app.foxlogin.frontend.passkeys` | `Passkeys` | `startPasskeySignIn`, `finishPasskeySignIn`, `startPasskeyRegistration`, `finishPasskeyRegistration`, `listPasskeys`, `renamePasskey`, `deletePasskey`, `startPasskeyMfa`, `finishPasskeyMfa` |
+| `app.foxlogin.frontend.mfa` | `Mfa` | `setupTotp`, `enableTotp`, `disableTotp`, `setupSmsMfa`, `enableSmsMfa`, `sendMfaSmsCode`, `sendSmsMfaCode`, `removeSmsMfa`, `stepUp` |
+| `app.foxlogin.frontend.sms` | `Sms` | `sendSmsCode`, `signInWithSms` |
+| `app.foxlogin.frontend.hosted` | `Hosted` | `createPkce`, `hostedSignInUrl`, `handleHostedRedirect`, `exchangeHostedCode`, `hostedSignOutUrl` |
+| `app.foxlogin.frontend.invitations` | `Invitations` | `lookupInvitation`, `acceptInvitation` |
+
+```java
+// App (frontend)
+import app.foxlogin.GoogleRedirectResult;
+import app.foxlogin.frontend.FoxLoginFrontend;
+import static app.foxlogin.frontend.social.Social.handleRedirect;
+import static app.foxlogin.frontend.social.Social.oauthSignInUrl;
+
+FoxLoginFrontend fox = FoxLoginFrontend.builder("pk_live_eu_...").build();
+fox.signIn("ada@example.com", "s3cret!");
+String url = oauthSignInUrl(fox, "github", "https://your.app/auth/callback", state, null);
+// on https://your.app/auth/callback:
+GoogleRedirectResult result = handleRedirect(fox, callbackUrl, state);
+```
+
+```java
+// Backend (server)
+import app.foxlogin.SessionClaims;
+import app.foxlogin.User;
+import app.foxlogin.server.FoxLoginServer;
+
+SessionClaims claims = FoxLoginServer.verifyToken(bearerToken);
+FoxLoginServer fox = FoxLoginServer.builder(System.getenv("FOXLOGIN_SECRET_KEY")).build();
+User user = fox.users().get("app_...", claims.sub());
+```
+
+`FoxLoginClient` stays: it is `FoxLoginFrontend` with every feature as a method
+(`fox.listPasskeys()` instead of `Passkeys.listPasskeys(fox)`), and its `handleRedirect` handles
+both social returns and magic links. `fox.frontend()` gives its core client for the feature
+functions. The examples below use it; each method has the same-named function in the class above.
+`FoxLoginAdmin` and `TokenVerifier` stay too: `FoxLoginServer` is a `FoxLoginAdmin`.
+
 ## Quick start — client (end user)
 
 ```java

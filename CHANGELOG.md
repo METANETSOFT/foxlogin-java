@@ -4,6 +4,18 @@ All notable changes to the Fox Login Java SDK are documented here.
 
 ## Unreleased
 
+- **Frontend and server entry points.** `app.foxlogin.frontend.FoxLoginFrontend` is the core
+  client (configuration, sign-up, password and email-code sign-in, password reset, `verifyMfa`,
+  tokens, profile, sign-out, checks, discovery). Features are separate packages of static functions
+  that take the core client first: `app.foxlogin.frontend.social.Social`,
+  `.magiclink.MagicLink`, `.passkeys.Passkeys`, `.mfa.Mfa`, `.sms.Sms`, `.hosted.Hosted`,
+  `.invitations.Invitations`. The core references none of them (nor the server side), so R8 /
+  ProGuard leave unused features out. `app.foxlogin.server.FoxLoginServer` is the Management API
+  client under its server name (a `FoxLoginAdmin`) with `verifyToken`.
+- `FoxLoginClient` keeps every method, now built on the core and the feature classes;
+  `frontend()` returns its core client. `FoxLoginAdmin` and `TokenVerifier` are unchanged.
+- `Social.handleRedirect` handles social returns only; magic links have
+  `MagicLink.handleMagicLinkRedirect`. `FoxLoginClient.handleRedirect` still does both.
 - `FOXLOGIN_BASE_URL` environment variable: the deployment root (e.g.
   `https://api-staging.foxlogin.app`) where the discovery document is read, for
   `FoxLoginClient` (region hosts come from the document), `FoxLoginAdmin` (also the Management

@@ -13,7 +13,8 @@ import java.util.Map;
 
 /**
  * Management API client for your backend. Mirrors the TypeScript reference SDK's
- * {@code FoxLoginAdmin} ({@code server.ts}).
+ * {@code FoxLoginAdmin} ({@code server.ts}). The server entry point's name for it is
+ * {@link app.foxlogin.server.FoxLoginServer} (a subclass with the same API); this name stays.
  *
  * <p>Pass a secret key ({@code sk_live_…}) for one application, or an organization API key
  * ({@code fk_live_…}) for all applications. Creating applications needs an organization key.
@@ -26,7 +27,7 @@ import java.util.Map;
  * Application app = org.applications().create("My App", "EU", null, null, null);
  * }</pre>
  */
-public final class FoxLoginAdmin {
+public class FoxLoginAdmin {
 
     private final String apiKey;
     private final String baseUrl;
@@ -62,7 +63,8 @@ public final class FoxLoginAdmin {
         this(apiKey, baseUrl, httpClient, null, null);
     }
 
-    private FoxLoginAdmin(String apiKey, String baseUrl, HttpClient httpClient, String discoveryUrl, List<String> allowedHosts) {
+    /** For {@link app.foxlogin.server.FoxLoginServer}: every builder option ({@code null} = default). */
+    protected FoxLoginAdmin(String apiKey, String baseUrl, HttpClient httpClient, String discoveryUrl, List<String> allowedHosts) {
         if (apiKey == null || !(apiKey.startsWith("sk_") || apiKey.startsWith("fk_"))) {
             throw new FoxLoginException(0, "invalid_api_key",
                     "Use a secret key (sk_live_…) or an organization API key (fk_live_…).",
@@ -95,14 +97,14 @@ public final class FoxLoginAdmin {
     }
 
     /** Builder for {@link FoxLoginAdmin}. */
-    public static final class Builder {
-        private final String apiKey;
-        private String baseUrl;
-        private HttpClient httpClient;
-        private String discoveryUrl;
-        private List<String> allowedHosts;
+    public static class Builder {
+        protected final String apiKey;
+        protected String baseUrl;
+        protected HttpClient httpClient;
+        protected String discoveryUrl;
+        protected List<String> allowedHosts;
 
-        private Builder(String apiKey) {
+        protected Builder(String apiKey) {
             this.apiKey = apiKey;
         }
 
@@ -221,7 +223,7 @@ public final class FoxLoginAdmin {
     private <T> T call(String operation, Map<String, ?> params, Map<String, ?> query, Object body, Class<T> type) {
         Discovery.Resolved op = discovery.resolve(operation, params, query);
         if (!"management".equals(op.server())) {
-            throw FoxLoginClient.notCallable(op);
+            throw Discovery.notCallable(op);
         }
         String host = discovery.managementApi();
         String method = op.method();

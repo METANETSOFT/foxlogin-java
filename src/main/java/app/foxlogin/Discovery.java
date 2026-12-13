@@ -33,6 +33,12 @@ import java.util.regex.Pattern;
  */
 final class Discovery {
 
+    /**
+     * The production issuer and Management API root ({@link TokenVerifier#ISSUER}); here so the
+     * frontend does not reference the token verifier.
+     */
+    static final String DEFAULT_ISSUER = "https://api.foxlogin.app";
+
     /** The path every Fox Login host serves the document on. */
     static final String PATH = "/.well-known/foxlogin-configuration";
     static final long DEFAULT_MAX_AGE_SECONDS = 300;
@@ -416,6 +422,13 @@ final class Discovery {
             }
         }
         return new Resolved(id, op.method(), path.toString(), op.server());
+    }
+
+    /** {@code operation_not_callable}: the operation is served by a server the caller does not call. */
+    static FoxLoginException notCallable(Resolved op) {
+        return new FoxLoginException(0, "operation_not_callable", "The operation " + op.id() + " is served by the "
+                + op.server() + " server, which this client does not call.", false, null, null,
+                Map.of("operation", op.id(), "server", op.server()));
     }
 
     /** Path parameters from name/value pairs. */

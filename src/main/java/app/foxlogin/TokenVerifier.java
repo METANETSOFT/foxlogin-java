@@ -47,7 +47,7 @@ public final class TokenVerifier {
      * The built-in issuer: tokens must carry the discovery document's {@code issuer} (this value
      * in production), or {@link VerifyOptions#issuer()} when set.
      */
-    public static final String ISSUER = "https://api.foxlogin.app";
+    public static final String ISSUER = Discovery.DEFAULT_ISSUER;
 
     private static final long CACHE_TTL_MILLIS = 60 * 60 * 1000L;
     private static final long UNKNOWN_KID_COOLDOWN_MILLIS = 30 * 1000L;
