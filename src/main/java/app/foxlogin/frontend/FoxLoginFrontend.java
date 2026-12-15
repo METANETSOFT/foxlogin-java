@@ -644,7 +644,12 @@ public final class FoxLoginFrontend {
         return updateProfile(null, profile);
     }
 
-    /** The signed-in user changes their own name and editable fields. The stored user is updated. */
+    /**
+     * The signed-in user changes their own name and editable fields. The stored user is updated.
+     * Email, phone and username are refused with {@code 409 identifier_change_2fa_required}
+     * ({@code details.field}, {@code details.factors}, {@code details.steps}
+     * {@code ["factor", "new_code"]}): use the identifier change calls instead.
+     */
     public User updateProfile(String name, Map<String, Object> profile) {
         Map<String, Object> body = new LinkedHashMap<>();
         if (name != null) {
