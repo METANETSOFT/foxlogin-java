@@ -8,8 +8,9 @@ JDK only has from Java 24 on). Targets Java 17.
 
 ## Install
 
-The SDK is not on Maven Central yet. Get it from [JitPack](https://jitpack.io/#METANETSOFT/foxlogin-java),
-which builds it from this repository's tags:
+Maven Central publishing (`app.foxlogin:foxlogin`) is prepared but not live yet. Until it is,
+get the SDK from [JitPack](https://jitpack.io/#METANETSOFT/foxlogin-java), which builds it from
+this repository's tags:
 
 ```xml
 <repositories>
@@ -22,13 +23,13 @@ which builds it from this repository's tags:
 <dependency>
   <groupId>com.github.METANETSOFT</groupId>
   <artifactId>foxlogin-java</artifactId>
-  <version>v0.11.0-beta.2</version>
+  <version>v0.12.0</version>
 </dependency>
 ```
 
 Gradle: `repositories { maven { url "https://jitpack.io" } }` and
-`implementation "com.github.METANETSOFT:foxlogin-java:v0.11.0-beta.2"`. (Built locally with `mvn install`,
-the coordinates are `app.foxlogin:foxlogin:0.11.0-beta.2`.) 0.11.0-beta.2 is a pre-release.
+`implementation "com.github.METANETSOFT:foxlogin-java:v0.12.0"`. (On Maven Central, and built
+locally with `mvn install`, the coordinates are `app.foxlogin:foxlogin:0.12.0`.)
 
 ## Two entry points: frontend and server
 
@@ -509,13 +510,13 @@ TokenVerifier.requireFreshAuth(claims, FreshAuthOptions.builder()
 A separate artifact. `app.foxlogin:foxlogin` itself has no Spring dependency, so apps that do
 not use Spring Boot never compile or ship any of it. Add the module next to the SDK (built
 locally with `mvn -f pom-modules.xml install`, the coordinates are
-`app.foxlogin:foxlogin-spring-boot:0.11.0-beta.2`):
+`app.foxlogin:foxlogin-spring-boot:0.12.0`):
 
 ```xml
 <dependency>
   <groupId>app.foxlogin</groupId>
   <artifactId>foxlogin-spring-boot</artifactId>
-  <version>0.11.0-beta.2</version>
+  <version>0.12.0</version>
 </dependency>
 ```
 

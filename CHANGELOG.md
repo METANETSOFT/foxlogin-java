@@ -2,7 +2,40 @@
 
 All notable changes to the Fox Login Java SDK are documented here.
 
-## Unreleased
+## 0.12.0 — 16 December 2026
+
+Stable release of SDK contract 0.11 plus everything below; the first stable release since 0.9.0
+(it includes 0.10.0-beta.1, 0.11.0-beta.1 and 0.11.0-beta.2). In short:
+
+- **Security (breaking):** `TokenVerifier.verify` requires `VerifyOptions.applicationId` by
+  default and compares the token's `aud` (fox-operations#3960); `multiApp(true)` opts out for
+  deliberate multi-application backends.
+- **Flexible sign-in identifiers:** email, phone (E.164) or username; email may be absent;
+  sign-ins may answer `requirements`; identifier management and new error codes.
+- **Identifier changes** need a strong second factor (`identifier_change_2fa_required`); the
+  `old_code` step is deprecated.
+- **Guest sign-up removed:** guests are ordinary username accounts your server creates.
+- **`ApplicationUpdate`** carries every application setting, including the security settings.
+- **Framework integration:** the optional `foxlogin-spring-boot` module.
+- **Region from new user ids** (`usr_eu1_…`), like the older `usr_eu_…` ids.
+- **Releases:** a merge to `main` tags and releases automatically; Maven Central is prepared.
+
+### User ids with a server number
+
+- The region of a signed-in account is read from its user id when neither the user's `region`
+  nor the token's `rgn` claim names it. Ids now carry the number of the server that created
+  the user (`usr_eu1_…`); both `usr_eu1_…` and the older `usr_eu_…` give `EU`. Malformed
+  numbers (`usr_eu0_…`, `usr_eu01_…`) name no region. Password-reset and invitation tokens
+  (`prt_eu1_…`, `fit_eu1_…`) are read the same way.
+
+### Releases and Maven Central
+
+- Work lands on the `staging` branch first; a merge to `main` tags `v<version>`, creates the
+  GitHub Release from this changelog and asks JitPack to build it (`.github/workflows/release.yml`).
+- Maven Central publishing is prepared (`mvn -P release deploy`: sources and javadoc jars, POM
+  metadata, GPG signatures, Central Portal) for `app.foxlogin:foxlogin` and
+  `app.foxlogin:foxlogin-spring-boot`. It starts once the Central Portal account, the `app.foxlogin`
+  namespace and the signing key are set up; until then JitPack serves the releases.
 
 ### Application update carries every setting
 
