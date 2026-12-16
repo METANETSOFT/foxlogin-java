@@ -22,7 +22,7 @@ import java.util.function.Function;
  */
 final class TestHttpServer implements AutoCloseable {
 
-    record RecordedCall(String path, String method, Map<String, List<String>> headers, String body) {
+    record RecordedCall(String path, String method, Map<String, List<String>> headers, String body, String query) {
     }
 
     record Response(int status, String body, Map<String, String> headers) {
@@ -45,7 +45,8 @@ final class TestHttpServer implements AutoCloseable {
         requestCount.incrementAndGet();
         String path = exchange.getRequestURI().getPath();
         String body = readBody(exchange.getRequestBody());
-        RecordedCall call = new RecordedCall(path, exchange.getRequestMethod(), exchange.getRequestHeaders(), body);
+        RecordedCall call = new RecordedCall(path, exchange.getRequestMethod(), exchange.getRequestHeaders(), body,
+                exchange.getRequestURI().getRawQuery());
         calls.add(call);
 
         Function<RecordedCall, Response> handler = routes.get(path);
@@ -77,8 +78,14 @@ final class TestHttpServer implements AutoCloseable {
         return "http://127.0.0.1:" + server.getAddress().getPort();
     }
 
+    /**
+     * The calls made to the API, in order. Fetches of the discovery document
+     * ({@code /.well-known/foxlogin-configuration}), which every client makes on first use since
+     * SDK contract 0.11, are left out so call positions stay those of the API calls; count them
+     * with {@link #countCallsTo(String)}.
+     */
     List<RecordedCall> calls() {
-        return new ArrayList<>(calls);
+        return calls.stream().filter(c -> !c.path().equals("/.well-known/foxlogin-configuration")).toList();
     }
 
     long countCallsTo(String path) {

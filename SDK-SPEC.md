@@ -40,6 +40,17 @@ Session = `{"user": User, "session_id", "access_token", "refresh_token", "token_
 TokenPair = the same without `user`.
 User = `{"id", "region", "email", "email_verified", "name", "country", "status", "labels", "created_at", "last_sign_in_at"}`.
 
+**Labels.** `labels` is always a JSON object. Each key is 1 to 64 letters, digits, `_`, `-` or
+`.`; an object has at most 50 keys. Each value is **a string or a list of strings**: a string of
+at most 256 characters, or a list of at most 50 such strings (the list may be empty). No other
+value shape exists. Which of the two a key has follows the application's label group for that
+key (`selection: single` → a string, `multiple` → a list); a key without a group may be either.
+This is the same wherever labels appear: `User.labels` (client and Management API), the
+`labels` of an invitation (`lookupInvitation` and the Management API), the `labels` claim of a
+session token, and the `labels` sent when creating or updating a user or creating
+invitations. An SDK with typed models MUST decode both shapes and MUST be able to send both; it
+MUST NOT model labels as a string→string map.
+
 
 **Two-factor authentication (since SDK contract 0.3).** `signIn`, `verifySignUp`,
 `signInWithCode` and `confirmPasswordReset` can answer `200 {"status":"mfa_required","mfa_token"}`
@@ -67,10 +78,24 @@ Rules:
 
 - Fetch the JWKS from `https://api.foxlogin.app/.well-known/jwks.json` (option `jwksUrl`),
   cache it (default 1 hour), refetch once on an unknown `kid`.
-- Algorithm **EdDSA (Ed25519) only**; reject anything else (`alg: none`, HS256, RS256…).
+- Algorithms **EdDSA (Ed25519)** and, since contract 0.10, **ML-DSA-44** (FIPS 204, JOSE per
+  RFC 9964; JWK `kty: "AKP"`, public key in `pub`, 1,312 bytes; signature 2,420 bytes over
+  `base64url(header).base64url(payload)`, pure ML-DSA with an empty context). Reject anything
+  else (`alg: none`, HS256, RS256…).
+- **Pick the key by the token's `kid`**, then refuse the token unless its `alg` equals the
+  algorithm of that key and the key has that algorithm's shape (`OKP`/`Ed25519`/`x`, or
+  `AKP`/`ML-DSA-44`/`pub`). A token never chooses the algorithm it is checked with. A token
+  without `kid` is refused.
+- An SDK whose language has no maintained ML-DSA implementation (or whose runtime lacks it)
+  **fails closed**: an ML-DSA-44 token is `invalid_token` with a message that says ML-DSA-44 is
+  not available. It never skips the signature check. ML-DSA is never hand-written in an SDK.
 - Check `iss == "https://api.foxlogin.app"`, `exp` (with 60 s leeway), optional
   `applicationId` must equal claim `app`.
-- Claims: `iss`, `sub` (user id), `rgn` (`EU`/`TR`), `app`, `sid`, `labels` (object), `iat`, `exp`.
+- Claims: `iss`, `sub` (user id), `rgn` (`EU`/`TR`), `app`, `sid`, `labels` (object; each value a string or a list of strings, see **Labels**), `iat`, `exp`.
+  Since contract 0.10 also, all optional: `amr` (array of `pwd`, `otp`, `sms`, `google`,
+  `passkey`, `totp`, `recovery`, `mfa`), `auth_time` (Unix seconds; moved by a step-up, kept by a
+  refresh), `mfa` (bool, missing = false), `mfa_time`, and `email` + `email_verified` when the
+  application turns `token.email_claims` on. Verifiers accept tokens without them.
 
 ### Management client — `Authorization: Bearer sk_live_…` or `fk_live_…`
 
@@ -99,6 +124,90 @@ with a secret key), `403 missing_scope`, or `404 not_found` for another applicat
 
 Errors → the same `FoxLoginError`. `503` responses carry `Retry-After`. With a secret key,
 `applications.list()` returns only its own application.
+
+## Since SDK contract 0.10
+
+All additions; nothing above changes its meaning. Names are the JavaScript ones.
+
+### Client
+
+| Method | HTTP | Notes |
+|---|---|---|
+| `startSignUp({email, country})` | `POST /v1/client/sign_up/start` | `202 verification_sent`; host of the country's region, follows one `409 wrong_region` |
+| `checkSignUpCode({email, code})` | `POST /v1/client/sign_up/code` | `200 {"status":"code_valid"}`; the host that sent the code |
+| `completeSignUp({email, code, password, name?, profile?})` | `POST /v1/client/sign_up/complete` | Session |
+| `startPasswordReset({email, redirectUrl?})` | `POST /v1/client/password_reset` | body `redirect_url`; `code_sent` or `link_sent` |
+| `checkPasswordResetLink({token})` | `POST /v1/client/password_reset/link/check` | host of the region in the token (`prt_tr_…`); `{"status":"valid"}` |
+| `confirmPasswordResetLink({token, password})` | `POST /v1/client/password_reset/link/confirm` | sign-in result |
+| `stepUp({password} or {code})` | `POST /v1/client/step_up` (Bearer) | returns `auth_time`, `amr`, `mfa`; the SDK replaces the stored access token and its expiry, keeps the refresh token |
+| `lookupInvitation({token})` | `POST /v1/client/invitations/lookup` | host of the region in the token (`fit_tr_…`), follows one `wrong_region` |
+| `acceptInvitation({token, password?, name?, profile?})` | `POST /v1/client/invitations/accept` | sign-in result |
+| `oauthSignInUrl({provider, redirectUri, state?, country?})` | `GET /v1/oauth/{provider}/start` | `google`, `microsoft`, `github`, `apple`; the return is handled like Google's |
+| `sendMagicLink({email, redirectUri})` | `POST /v1/client/sign_in/magic_link` | body `redirect_uri`; `202 link_sent` |
+| `signInWithMagicLink({token, region?})` | `POST /v1/client/sign_in/magic_link/verify` | `fox_magic` and `fox_region` of the link; no state check (the link may open elsewhere) |
+| `sendMfaSmsCode({mfaToken})` | `POST /v1/client/sign_in/mfa/sms` | then `verifyMfa({mfaToken, code, factor: "sms"})` (`factor` is sent only when given) |
+| `setupSmsMfa({phone, mfaToken?})`, `enableSmsMfa({code, mfaToken?})` | `POST /v1/client/mfa/sms/setup`, `…/enable` | Bearer, or `mfa_token` in the body during `mfa_setup_required`; enable with `mfa_token` also returns the session |
+| `sendSmsMfaCode()`, `removeSmsMfa({code})` | `POST /v1/client/mfa/sms/send`, `…/remove` | Bearer |
+| `startPasskeyRegistration()`, `finishPasskeyRegistration({passkeyToken, credential, name?})` | `POST /v1/client/passkeys/register/start`, `…/finish` | Bearer; `{passkey_token, options, expires_in}` then the Passkey |
+| `listPasskeys()`, `renamePasskey({id, name})`, `deletePasskey({id})` | `GET /v1/client/passkeys`, `PATCH`/`DELETE /v1/client/passkeys/{id}` | Bearer |
+| `startPasskeySignIn()`, `finishPasskeySignIn({passkeyToken, credential})` | `POST /v1/client/sign_in/passkey`, `…/verify` | no email; entry host; Session |
+| `startPasskeyMfa({mfaToken})`, `finishPasskeyMfa({mfaToken, passkeyToken, credential})` | `POST /v1/client/sign_in/mfa/passkey`, `…/verify` | when `factors` has `passkey` |
+| `hostedSignInUrl({redirectUri, state, codeChallenge, locale?, page?})` | `GET /hosted/sign-in` (`sign-up`, `reset-password`) | `code_challenge_method=S256`; `createPkce()` makes the verifier (43-128 unreserved characters) and its challenge |
+| `exchangeHostedCode({code, codeVerifier, redirectUri, region?})` | `POST /v1/client/hosted/token` on the host of `fox_region` | body `code`, `code_verifier`, `redirect_uri`; the SDK compares `state` first where it keeps it |
+| `hostedSignOutUrl({redirectUri, state?, locale?})` | `GET /hosted/sign-out` on the session's region host | `session_id` of the current session |
+
+`mfa_required` and `mfa_setup_required` may carry `factors` (`totp`, `sms`, `passkey`). SDKs for
+platforms with a WebAuthn API may add helpers that run the prompt (`registerPasskey`,
+`signInWithPasskey`, `verifyMfaWithPasskey`); the others expose only the start/finish pairs and the
+application passes the platform's credential JSON through.
+
+### Management client
+
+| Method | HTTP |
+|---|---|
+| `users.batch(appId, ids)` | `POST /v1/applications/{appId}/users/batch` → `{data, not_found, regions_unavailable, partial}` |
+| `users.listPasskeys(appId, userId)`, `users.deletePasskey(appId, userId, passkeyId)` | `GET …/users/{userId}/passkeys`, `DELETE …/passkeys/{passkeyId}` |
+| `invitations.create(appId, input)`, `.bulk`, `.list`, `.get`, `.revoke`, `.resend` | `POST`/`GET …/invitations`, `POST …/invitations/bulk`, `GET …/invitations/{id}`, `POST …/{id}/revoke`, `POST …/{id}/resend` |
+| `providers.list(appId)`, `.get(appId, provider)`, `.update(appId, provider, input)` | `GET …/providers`, `GET`/`PUT …/providers/{provider}` |
+
+### Server helper
+
+`requireFreshAuth(claims, {maxAge?, mfa?, mfaMaxAge?})` raises `step_up_required` (status 403,
+`details.factor` `password` or `mfa`) unless `auth_time` / `mfa` / `mfa_time` are recent enough.
+
+## Since SDK contract 0.11
+
+All additions; nothing above changes its meaning. Names are the JavaScript ones.
+
+### Client
+
+| Method | HTTP | Notes |
+|---|---|---|
+| `signIn({identifier, password})` | `POST /v1/client/sign_in` body `{identifier, password}` | `identifier` is the email, or the username where the application's `sign_in.username` is on. `signIn({email, password})` keeps working (sends `email`). A wrong or unknown username answers like a wrong password (`401 invalid_credentials`). |
+| `locate({username})` | `POST /v1/client/locate` body `{username}` | Like `{email}` / `{phone}`: the region of that user. SDKs that locate before signing in send `username` when the identifier has no `@` and `sign_in.username` is on. |
+
+`GET /v1/client/app` (`app info`) now has `sign_in.username` (boolean). Expose it where the SDK
+exposes `sign_in`.
+
+### Management client
+
+| Method | HTTP | Notes |
+|---|---|---|
+| `tokens.verify(appId, token)` | `POST /v1/applications/{appId}/tokens/verify` body `{token}` | Server only, scope `users:read`. `{valid: true, alg, claims}` or `401`. Refused with `403 secret_key_in_browser` when the request carries `Origin` or `Sec-Fetch-Site`: never call it from a browser or app. A fallback for platforms that cannot verify an algorithm locally; local `verifyToken` stays the default. It does not check session revocation (same as local verification). |
+| `applications.create({..., token_alg})` | `POST /v1/applications` | `token_alg`: `EdDSA` (default) or `ML-DSA-44`. |
+| `applications.update(appId, {sign_in: {username}})` | `PATCH /v1/applications/{appId}` | Needs the `username` user field on (`400 username_field_off` otherwise). |
+| `organization.claimLink()` | `POST /v1/claim-link` | Organization key only. For an organization an AI agent opened over MCP: `{claim_url}`; `409 already_claimed`, `404 not_agent_account`. |
+
+New error codes SDKs pass through as `FoxLoginError.code` (no special handling needed):
+`required_after_users` (a field cannot newly become required once the application has users),
+`username_field_off`, `secret_key_in_browser`, `already_claimed`, `not_agent_account`,
+`claim_not_found`, `agent_sign_ups_closed`.
+
+### Not in the SDKs
+
+AI agents open accounts with the MCP tool `create_account` (`POST /mcp`, no key); the claim page
+is the dashboard's (`/claim/{token}`). SDKs add nothing for these; READMEs may mention that an
+agent can start with the MCP server at `https://api.foxlogin.app/mcp`.
 
 ## Packaging
 

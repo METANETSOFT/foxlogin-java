@@ -110,4 +110,58 @@ public final class Validators {
     public static boolean isValidUsername(String username) {
         return username != null && USERNAME.matcher(username.strip()).matches();
     }
+
+    /**
+     * The sign-in box rule (the server's): what kind a typed value is and its value.
+     * Trimmed; contains {@code @} -> {@code email}; else, with spaces, {@code -}, {@code (},
+     * {@code )} and {@code .} removed: {@code +} and digits -> {@code phone}; with a
+     * {@code defaultCallingCode} (digits, e.g. {@code 90}) and at least 6 digits -> {@code phone}
+     * ({@code 00…} -> {@code +…}, else {@code +<code><number without one leading 0>});
+     * otherwise {@code username} (numeric usernames stay usernames without a calling code).
+     *
+     * <pre>{@code
+     * Validators.identifierKind("ada@example.com", null); // ["email", "ada@example.com"]
+     * Validators.identifierKind("+90 532 123 45 67", null); // ["phone", "+905321234567"]
+     * Validators.identifierKind("0532 123 45 67", "90"); // ["phone", "+905321234567"]
+     * Validators.identifierKind("ada", null); // ["username", "ada"]
+     * }</pre>
+     *
+     * @return {@code [kind, value]}
+     */
+    public static String[] identifierKind(String typed, String defaultCallingCode) {
+        String t = typed == null ? "" : typed.strip();
+        if (t.contains("@")) {
+            return new String[] {"email", t};
+        }
+        StringBuilder b = new StringBuilder();
+        for (char c : t.toCharArray()) {
+            if (c != ' ' && c != '-' && c != '(' && c != ')' && c != '.') {
+                b.append(c);
+            }
+        }
+        String compact = b.toString();
+        if (compact.length() > 1 && compact.charAt(0) == '+' && allDigits(compact.substring(1))) {
+            return new String[] {"phone", compact};
+        }
+        if (defaultCallingCode != null && !defaultCallingCode.isEmpty() && compact.length() >= 6 && allDigits(compact)) {
+            if (compact.startsWith("00")) {
+                return new String[] {"phone", "+" + compact.substring(2)};
+            }
+            String national = compact.startsWith("0") ? compact.substring(1) : compact;
+            return new String[] {"phone", "+" + defaultCallingCode + national};
+        }
+        return new String[] {"username", t};
+    }
+
+    private static boolean allDigits(String s) {
+        if (s.isEmpty()) {
+            return false;
+        }
+        for (char c : s.toCharArray()) {
+            if (c < '0' || c > '9') {
+                return false;
+            }
+        }
+        return true;
+    }
 }
