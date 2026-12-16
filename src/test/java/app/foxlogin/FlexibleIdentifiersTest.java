@@ -345,8 +345,7 @@ class FlexibleIdentifiersTest {
         change.put("id", "idc_1");
         change.put("action", "change");
         change.put("kind", "email");
-        change.put("steps", List.of(Map.of("step", "old_code", "done", false), Map.of("step", "factor", "done", false),
-                Map.of("step", "new_code", "done", false)));
+        change.put("steps", List.of(Map.of("step", "factor", "done", false), Map.of("step", "new_code", "done", false)));
         change.put("factors", List.of("totp"));
         change.put("expires_at", "2026-12-13T01:00:00Z");
         Map<String, Function<TestHttpServer.RecordedCall, TestHttpServer.Response>> routes = baseRoutes();
@@ -354,7 +353,6 @@ class FlexibleIdentifiersTest {
         routes.put("/v1/client/identifiers", c -> ok(Map.of("identifiers", phoneUser().get("identifiers"),
                 "factors", Map.of("totp", true, "passkey", false, "recovery_codes", true), "frozen", false)));
         routes.put("/v1/client/identifiers/changes", c -> ok(201, Map.of("change", change)));
-        routes.put("/v1/client/identifiers/changes/idc_1/old_code", c -> ok(Map.of("change", change)));
         routes.put("/v1/client/identifiers/changes/idc_1/factor", c -> ok(Map.of("change", change)));
         routes.put("/v1/client/identifiers/changes/idc_1/confirm", c -> ok(Map.of("user", phoneUser(),
                 "identifiers", phoneUser().get("identifiers"))));
@@ -372,15 +370,13 @@ class FlexibleIdentifiersTest {
 
             IdentifierChange c = fox.startIdentifierChange("change", "email", "idn_9", "new@b.com");
             assertEquals("idc_1", c.id());
-            assertEquals("old_code", c.nextStep());
+            assertEquals(IdentifierChange.STEP_FACTOR, c.nextStep());
             JsonNode start = body(calls(server, "/v1/client/identifiers/changes").get(0));
             assertEquals("change", start.get("action").asText());
             assertEquals("idn_9", start.get("identifier_id").asText());
             assertEquals("new@b.com", start.get("value").asText());
             assertEquals("Bearer at1", header(calls(server, "/v1/client/identifiers/changes").get(0), "Authorization"));
 
-            fox.submitOldCode("idc_1", "111111");
-            assertEquals("111111", body(calls(server, "/v1/client/identifiers/changes/idc_1/old_code").get(0)).get("code").asText());
             fox.submitFactor("idc_1", StrongFactor.totp("222222"));
             assertEquals("222222", body(calls(server, "/v1/client/identifiers/changes/idc_1/factor").get(0)).get("totp").asText());
             IdentifierChangeResult done = fox.confirmIdentifierChange("idc_1", "333333");
@@ -409,6 +405,45 @@ class FlexibleIdentifiersTest {
                     () -> fox.startIdentifierChange("add", "email", null, "a@b.com"));
             assertEquals(FoxLoginErrors.STRONG_FACTOR_REQUIRED, e.getCode());
             assertEquals(List.of("totp", "passkey"), e.getDetails().get("factors"));
+        }
+    }
+
+    @Test
+    @SuppressWarnings("deprecation")
+    void aLegacyChangeStillTakesTheOldCode() throws IOException {
+        Map<String, Object> change = new LinkedHashMap<>();
+        change.put("id", "idc_1");
+        change.put("action", "change");
+        change.put("kind", "email");
+        change.put("steps", List.of(Map.of("step", "old_code", "done", true), Map.of("step", "factor", "done", false),
+                Map.of("step", "new_code", "done", false)));
+        Map<String, Function<TestHttpServer.RecordedCall, TestHttpServer.Response>> routes = baseRoutes();
+        routes.put("/v1/client/sign_in", c -> ok(session("at1")));
+        routes.put("/v1/client/identifiers/changes/idc_1/old_code", c -> ok(Map.of("change", change)));
+        try (TestHttpServer server = new TestHttpServer(routes)) {
+            FoxLoginClient fox = client(server);
+            fox.signInWithIdentifier("+905321234567", "pw");
+            IdentifierChange c = fox.submitOldCode("idc_1", "111111");
+            assertEquals("111111", body(calls(server, "/v1/client/identifiers/changes/idc_1/old_code").get(0)).get("code").asText());
+            assertEquals(IdentifierChange.STEP_FACTOR, c.nextStep());
+        }
+    }
+
+    @Test
+    void profileUpdateOfAnIdentifierNeedsTheTwoFactorChange() throws IOException {
+        Map<String, Function<TestHttpServer.RecordedCall, TestHttpServer.Response>> routes = baseRoutes();
+        routes.put("/v1/client/sign_in", c -> ok(session("at1")));
+        routes.put("/v1/client/profile", c -> error(409, "identifier_change_2fa_required",
+                Map.of("field", "phone", "factors", List.of("totp"), "steps", List.of("factor", "new_code"))));
+        try (TestHttpServer server = new TestHttpServer(routes)) {
+            FoxLoginClient fox = client(server);
+            fox.signInWithIdentifier("+905321234567", "pw");
+            FoxLoginException e = assertThrows(FoxLoginException.class,
+                    () -> fox.updateProfile(Map.of("phone", "+905329999999")));
+            assertEquals(409, e.getStatus());
+            assertEquals(FoxLoginErrors.IDENTIFIER_CHANGE_2FA_REQUIRED, e.getCode());
+            assertEquals("phone", e.getDetails().get("field"));
+            assertEquals(List.of("factor", "new_code"), e.getDetails().get("steps"));
         }
     }
 

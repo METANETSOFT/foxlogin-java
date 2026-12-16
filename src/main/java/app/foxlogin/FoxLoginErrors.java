@@ -20,8 +20,19 @@ public final class FoxLoginErrors {
     public static final String MISSING_APPLICATION_ID = "missing_application_id";
     /** 409: another account holds the value. */
     public static final String IDENTIFIER_TAKEN = "identifier_taken";
-    /** 409: identifiers are changed with the identifier endpoints, not with a profile / user update. */
+    /**
+     * 409 (Management API): a user update ({@code PATCH /v1/applications/{app}/users/{user}})
+     * cannot change identifiers; the owner uses the user identifier calls (no codes, no 2FA).
+     */
     public static final String IDENTIFIER_CHANGE_REQUIRED = "identifier_change_required";
+    /**
+     * 409 (end user): {@code updateProfile} cannot change email / phone / username; start an
+     * identifier change instead. {@code details}: {@code field} ({@code email}, {@code phone} or
+     * {@code username}), {@code factors} (the strong factors the account has, e.g. {@code totp},
+     * {@code passkey}, {@code recovery_code}; empty means set one up first) and {@code steps}
+     * ({@code ["factor", "new_code"]}).
+     */
+    public static final String IDENTIFIER_CHANGE_2FA_REQUIRED = "identifier_change_2fa_required";
     /** 409: the user's last identifier cannot be removed. */
     public static final String LAST_IDENTIFIER = "last_identifier";
     /** 409: the last value of a kind the application requires cannot be removed. */

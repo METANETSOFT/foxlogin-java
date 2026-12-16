@@ -272,6 +272,12 @@ public final class FoxLoginClient {
         return Identifiers.startIdentifierChange(core, action, kind, identifierId, value, requirementsToken);
     }
 
+    /**
+     * @deprecated Only identifier changes started before 2026-12-15 carry an {@code old_code}
+     *     step; new changes run {@code factor} then {@code new_code}.
+     */
+    @Deprecated
+    @SuppressWarnings("deprecation")
     public IdentifierChange submitOldCode(String changeId, String code) {
         return Identifiers.submitOldCode(core, changeId, code);
     }

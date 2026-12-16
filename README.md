@@ -188,13 +188,16 @@ if (result instanceof SignInResult.Requirements req) {
 ### Managing identifiers (add, change, delete)
 
 Any change needs a strong factor enrolled (authenticator app, passkey or recovery codes), else
-`403 strong_factor_required` (`details.factors`). A change runs in steps: a code to the old value,
-the strong factor (SMS / email codes never count), and a code to the new value.
+`403 strong_factor_required` (`details.factors`). A change runs in steps: the strong factor
+(SMS / email codes never count), then for an email or phone add/change a code to the new value.
+Deleting any identifier, or adding/changing a username, needs the factor only. No code goes to
+the old value: the strong factor proves the account. The first email or phone of an account with
+no verified channel needs only the new code.
 
 ```java
 IdentifierList list = fox.listIdentifiers();     // identifiers, factors, frozen
 IdentifierChange c = fox.startIdentifierChange("change", "email", "idn_…", "new@example.com");
-fox.submitOldCode(c.id(), "111111");             // when c.nextStep() is "old_code"
+// c.steps(): factor, new_code
 fox.submitFactor(c.id(), StrongFactor.totp("222222")); // or recoveryCode(…), passkey(token, credential)
 fox.confirmIdentifierChange(c.id(), "333333");   // the code sent to the new value
 fox.makeIdentifierPrimary("idn_…");
@@ -203,10 +206,12 @@ fox.restoreIdentifierDispute("dsp_…", StrongFactor.totp("444444"));
 ```
 
 Also `resendIdentifierChangeCode`, `cancelIdentifierChange`, `passkeyOptionsForChange`; the same
-functions are `app.foxlogin.frontend.identifiers.Identifiers`. Errors: `last_identifier`,
+functions are `app.foxlogin.frontend.identifiers.Identifiers`. `submitOldCode` is deprecated:
+only changes started before 2026-12-15 carry an `old_code` step. Errors: `last_identifier`,
 `required_identifier`, `identifier_taken` (409), `plan_limit` (402), `identifiers_frozen` (423).
 `updateProfile` can no longer change `phone` / `username` / `email`
-(`409 identifier_change_required`).
+(`409 identifier_change_2fa_required`, `details`: `field`, `factors` — the strong factors the
+account has, empty means set one up first — and `steps` `["factor", "new_code"]`).
 
 ### Passwordless sign-in and password reset
 
@@ -742,7 +747,8 @@ Every failed call throws `FoxLoginException` (unchecked), with:
   `already_claimed`, `not_agent_account`, `claim_not_found`, `agent_sign_ups_closed`).
   Flexible identifiers add constants in `FoxLoginErrors`: `strong_factor_required` (403,
   `details.factors`), `link_stale` (410), `requirements_pending` (403), `identifier_taken`,
-  `identifier_change_required`, `last_identifier`, `required_identifier` (409),
+  `identifier_change_2fa_required` (end user, `updateProfile`),
+  `identifier_change_required` (Management API user update), `last_identifier`, `required_identifier` (409),
   `identifiers_frozen` (423), `labels_not_allowed` (400),
   `missing_identifier` (400), `plan_limit` (402), `custom_field_not_deletable` (422),
   `invalid_phone`, `invalid_username`.

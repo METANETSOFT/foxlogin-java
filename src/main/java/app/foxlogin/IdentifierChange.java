@@ -7,10 +7,13 @@ import java.util.List;
 
 /**
  * An identifier change in progress ({@code POST /v1/client/identifiers/changes}): the steps to
- * finish, in order. {@code old_code}: a code sent to the value being changed (or a verified
- * channel); {@code factor}: a strong factor ({@code totp}, {@code passkey} or a recovery code;
- * SMS and email codes never count); {@code new_code}: the code sent to the new value, given to
- * {@code confirmIdentifierChange}.
+ * finish, in order. {@code factor}: a strong factor ({@code totp}, {@code passkey} or a recovery
+ * code; SMS and email codes never count); {@code new_code}: the code sent to the new value once
+ * the factor is done, given to {@code confirmIdentifierChange}. Adding or changing an email or
+ * phone runs {@code factor} then {@code new_code}; deleting any kind, or adding or changing a
+ * username, runs {@code factor} only. No code goes to the old value: the strong factor proves the
+ * account. The first email or phone of an account with no verified channel (or a kind the app
+ * requires and the account lacks) needs only {@code new_code}.
  *
  * @param id        {@code idc_…}
  * @param action    {@code add}, {@code change} or {@code delete}
@@ -23,6 +26,10 @@ import java.util.List;
 public record IdentifierChange(String id, String action, String kind, List<Step> steps, List<String> factors,
         @JsonProperty("expires_at") String expiresAt) {
 
+    /**
+     * Legacy step: only changes started before 2026-12-15 carry an {@code old_code} step (a code
+     * sent to the old value); the server no longer creates it.
+     */
     public static final String STEP_OLD_CODE = "old_code";
     public static final String STEP_FACTOR = "factor";
     public static final String STEP_NEW_CODE = "new_code";

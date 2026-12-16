@@ -10,6 +10,20 @@ All notable changes to the Fox Login Java SDK are documented here.
   them the password policy, lockout, session, `block_disposable_email` and `allowed_origins`
   (replaces the list; an empty list allows every origin). Unset fields are not sent.
 
+### Identifier changes: strong factor instead of an old-value code
+
+- The server no longer sends a code to the old value. Adding or changing an email or phone runs
+  `factor` then `new_code`; deleting any identifier, or adding/changing a username, runs
+  `factor` only. Docs and examples updated.
+- `submitOldCode` (`Identifiers` and `FoxLoginClient`) is `@Deprecated`: it keeps working, but
+  only changes started before 2026-12-15 carry an `old_code` step.
+  `IdentifierChange.STEP_OLD_CODE` stays for those legacy changes.
+- New `FoxLoginErrors.IDENTIFIER_CHANGE_2FA_REQUIRED` (`identifier_change_2fa_required`, 409):
+  `updateProfile` changing email / phone / username now answers this (was
+  `identifier_change_required`), with `details.field`, `details.factors` and `details.steps`.
+  `identifier_change_required` stays for the Management API user update (owners are not subject
+  to 2FA).
+
 ### Security fix (fox-operations#3960): `applicationId` is required by default
 
 Every application in a region signs session tokens with the same region key, so a valid

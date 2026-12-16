@@ -18,11 +18,12 @@ import java.util.Map;
  * functions that take the {@link FoxLoginFrontend} first
  * ({@code import static app.foxlogin.frontend.identifiers.Identifiers.*;}).
  *
- * <p>A change runs in steps ({@link IdentifierChange#steps()}): a code to the old value, a strong
- * factor (authenticator app, passkey or recovery code; without one the start answers
- * {@code 403 strong_factor_required}), and a code to the new value, given to
- * {@link #confirmIdentifierChange}. Adding the first email or phone of an account that has none
- * needs only the new code. Calls that take a {@code requirementsToken} also work for a restricted
+ * <p>A change runs in steps ({@link IdentifierChange#steps()}): a strong factor (authenticator
+ * app, passkey or recovery code; without one the start answers {@code 403 strong_factor_required}),
+ * then, for an email or phone add/change, a code to the new value, given to
+ * {@link #confirmIdentifierChange}. Deleting, or adding/changing a username, needs the factor
+ * only. No code goes to the old value. Adding the first email or phone of an account that has no
+ * verified channel needs only the new code. Calls that take a {@code requirementsToken} also work for a restricted
  * sign-in ({@code SignInResult.Requirements}) that has to add or verify an identifier;
  * {@code null} uses the stored session.
  */
@@ -46,8 +47,8 @@ public final class Identifiers {
     /**
      * Starts a change. {@code action}: {@code add} (with {@code value}), {@code change} (with
      * {@code identifierId} and the new {@code value}) or {@code delete} (with
-     * {@code identifierId}); {@code kind}: {@code email}, {@code phone} or {@code username}. The
-     * old-value code is sent at once when the change needs it.
+     * {@code identifierId}); {@code kind}: {@code email}, {@code phone} or {@code username}. Nothing is
+     * sent to the old value.
      *
      * @throws app.foxlogin.FoxLoginException {@code strong_factor_required} (403),
      *     {@code identifiers_frozen} (423), {@code last_identifier} / {@code required_identifier}
@@ -67,11 +68,23 @@ public final class Identifiers {
         return change(call(fox, "client.identifiers.changes.create", null, body, requirementsToken));
     }
 
-    /** The code sent to the old value (step {@code old_code}). */
+    /**
+     * The code sent to the old value (legacy step {@code old_code}).
+     *
+     * @deprecated The server no longer creates the {@code old_code} step: only changes started
+     *     before 2026-12-15 carry one. New changes run {@code factor} then {@code new_code}.
+     */
+    @Deprecated
     public static IdentifierChange submitOldCode(FoxLoginFrontend fox, String changeId, String code) {
         return submitOldCode(fox, changeId, code, null);
     }
 
+    /**
+     * {@link #submitOldCode(FoxLoginFrontend, String, String)} with a requirements token.
+     *
+     * @deprecated Only changes started before 2026-12-15 carry an {@code old_code} step.
+     */
+    @Deprecated
     public static IdentifierChange submitOldCode(FoxLoginFrontend fox, String changeId, String code, String requirementsToken) {
         return change(call(fox, "client.identifiers.changes.old_code", changeId, Map.of("code", code), requirementsToken));
     }
@@ -84,8 +97,8 @@ public final class Identifiers {
     }
 
     /**
-     * The strong factor (step {@code factor}). When the old code and the factor are done the
-     * server sends the code to the new value.
+     * The strong factor (step {@code factor}). When the factor is done and the change has a
+     * {@code new_code} step, the server sends the code to the new value.
      */
     public static IdentifierChange submitFactor(FoxLoginFrontend fox, String changeId, StrongFactor factor) {
         return change(call(fox, "client.identifiers.changes.factor", changeId, factor.toBody(), null));
