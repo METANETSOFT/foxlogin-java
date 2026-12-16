@@ -23,13 +23,13 @@ this repository's tags:
 <dependency>
   <groupId>com.github.METANETSOFT</groupId>
   <artifactId>foxlogin-java</artifactId>
-  <version>v0.12.0</version>
+  <version>v1.12.0</version>
 </dependency>
 ```
 
 Gradle: `repositories { maven { url "https://jitpack.io" } }` and
-`implementation "com.github.METANETSOFT:foxlogin-java:v0.12.0"`. (On Maven Central, and built
-locally with `mvn install`, the coordinates are `app.foxlogin:foxlogin:0.12.0`.)
+`implementation "com.github.METANETSOFT:foxlogin-java:v1.12.0"`. (On Maven Central, and built
+locally with `mvn install`, the coordinates are `app.foxlogin:foxlogin:1.12.0`.)
 
 ## Two entry points: frontend and server
 
@@ -510,13 +510,13 @@ TokenVerifier.requireFreshAuth(claims, FreshAuthOptions.builder()
 A separate artifact. `app.foxlogin:foxlogin` itself has no Spring dependency, so apps that do
 not use Spring Boot never compile or ship any of it. Add the module next to the SDK (built
 locally with `mvn -f pom-modules.xml install`, the coordinates are
-`app.foxlogin:foxlogin-spring-boot:0.12.0`):
+`app.foxlogin:foxlogin-spring-boot:1.12.0`):
 
 ```xml
 <dependency>
   <groupId>app.foxlogin</groupId>
   <artifactId>foxlogin-spring-boot</artifactId>
-  <version>0.12.0</version>
+  <version>1.12.0</version>
 </dependency>
 ```
 
