@@ -233,6 +233,17 @@ class FoxLoginRegionsTest {
     }
 
     @Test
+    void aUserIdWithAServerNumberNamesTheRegion() throws IOException {
+        for (String id : List.of("usr_tr1_1", "usr_tr12_1", "usr_tr_1")) {
+            try (Regions r = new Regions(false)) {
+                FoxLoginClient fox = r.client(Regions.stored(null, user("", id), "opaque"));
+                fox.stepUp("pw", null);
+                assertEquals(List.of("TR"), new ArrayList<>(r.signedInHosts), id);
+            }
+        }
+    }
+
+    @Test
     void aCallAfterSignInFollows409WrongRegionOnceAndRemembersTheHost() throws IOException {
         try (Regions r = new Regions(true)) {
             FoxLoginClient fox = r.client(Regions.stored(r.eu.baseUrl(), user("", "usr_1"), "opaque"));

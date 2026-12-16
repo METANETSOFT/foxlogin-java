@@ -39,8 +39,8 @@ public final class FrontendEngine {
 
     private static final Pattern PUBLISHABLE_KEY_PATTERN = Pattern.compile("^pk_(?:live|test)_([a-z]{2})_");
     private static final long EXPIRY_LEEWAY_MILLIS = 60_000L;
-    private static final Pattern USER_REGION_PATTERN = Pattern.compile("^usr_([a-z]{2})_");
-    private static final Pattern TOKEN_REGION_PATTERN = Pattern.compile("^(prt|fit)_([a-z]{2})_");
+    private static final Pattern USER_REGION_PATTERN = Pattern.compile("^usr_([a-z]{2})(?:[1-9][0-9]*)?_");
+    private static final Pattern TOKEN_REGION_PATTERN = Pattern.compile("^(prt|fit)_([a-z]{2})(?:[1-9][0-9]*)?_");
 
     private final String publishableKey;
     private final String baseUrl;
