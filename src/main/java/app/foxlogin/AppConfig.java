@@ -28,7 +28,7 @@ public record AppConfig(
         @JsonProperty("password_reset") PasswordResetSettings passwordReset,
         /** Whether passkeys are on; {@code null} from older servers. */
         PasskeySettings passkeys,
-        /** Which identifiers sign-up takes, guests and the default calling code; {@code null} from older servers. */
+        /** Which identifiers sign-up takes and the default calling code; {@code null} from older servers. */
         Identifiers identifiers) {
 
     /** An application configuration without {@link Regions} (the shape before 0.6.0). */
@@ -53,8 +53,7 @@ public record AppConfig(
 
     /**
      * {@code identifiers} of {@code GET /v1/client/app}: the mode of each identifier kind at
-     * sign-up ({@code off}, {@code optional} or {@code required}), whether guest accounts are
-     * allowed, and the calling code (digits, e.g. {@code 90}) the sign-in box adds to a national
+     * sign-up ({@code off}, {@code optional} or {@code required}) and the calling code (digits, e.g. {@code 90}) the sign-in box adds to a national
      * phone number ({@code null} when none).
      */
     @JsonIgnoreProperties(ignoreUnknown = true)
@@ -62,7 +61,6 @@ public record AppConfig(
             String email,
             String phone,
             String username,
-            boolean guest,
             @JsonProperty("default_calling_code") String defaultCallingCode) {
 
         /** The mode of a kind ({@code email}, {@code phone}, {@code username}); {@code off} when unknown. */

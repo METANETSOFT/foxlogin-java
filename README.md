@@ -142,7 +142,7 @@ A user signs in with an email, a phone number (E.164) or a username; the email m
 is the server's (`Validators.identifierKind`): `@` → email, `+` and digits → phone, a national
 number → phone when the application sets `identifiers.default_calling_code`, else username.
 `fox.getAppConfig().identifiers()` says which kinds sign-up takes (`off`, `optional`,
-`required`), whether guests are allowed and the calling code (`label_groups` is gone).
+`required`) and the calling code (`label_groups` is gone).
 
 ```java
 // One-call sign-up: a code goes to the email (if given) or the phone.
@@ -152,7 +152,6 @@ if (out.verificationSent()) {                       // out.channel(): "email" | 
 }
 // Username only: signed in at once (out.signIn()).
 fox.signUp(SignUpRequest.builder("DE").username("ada").password("s3cret!").build());
-fox.signUpAsGuest("DE");                              // 403 guest_disabled unless the app allows guests
 
 fox.signInWithIdentifier("0532 123 45 67", "s3cret!"); // email, phone or username
 fox.sendIdentifierSignInCode("+905321234567");          // POST /v1/client/sign_in/code (email code or SMS)
@@ -632,6 +631,19 @@ Also in 0.11:
 // Username sign-in needs the `username` user field on (400 username_field_off otherwise).
 admin.applications().update("app_...", ApplicationUpdate.builder().usernameSignIn(true).build());
 
+// Password policy, lockout, session lifetime, disposable e-mail blocking and the browser origins
+// of the publishable key. ApplicationUpdate has a method for every field of ApplicationUpdateInput
+// (signIn*, multi*/defaultCallingCode, password*, lockout*, session*, passwordReset*, signUpMode,
+// mfa*; userFields, sms, hosted, captcha, passkeys, providers, countryRestriction and
+// signInRedirects take a map). Only what you set is sent.
+admin.applications().update("app_...", ApplicationUpdate.builder()
+        .passwordMinLength(12).passwordRequireSymbol(true)
+        .lockoutMaxAttempts(5).lockoutLockMinutes(30)
+        .sessionIdleTimeoutMinutes(120) // null: no idle timeout
+        .blockDisposableEmail(true)
+        .allowedOrigins(List.of("https://app.example.com"))
+        .build());
+
 // Fallback only: Fox Login verifies the token (scope users:read). Prefer TokenVerifier.
 TokenVerification v = admin.tokens().verify("app_...", accessToken);
 String userId = (String) v.claims().get("sub");
@@ -731,7 +743,7 @@ Every failed call throws `FoxLoginException` (unchecked), with:
   Flexible identifiers add constants in `FoxLoginErrors`: `strong_factor_required` (403,
   `details.factors`), `link_stale` (410), `requirements_pending` (403), `identifier_taken`,
   `identifier_change_required`, `last_identifier`, `required_identifier` (409),
-  `identifiers_frozen` (423), `labels_not_allowed` (400), `guest_disabled` (403),
+  `identifiers_frozen` (423), `labels_not_allowed` (400),
   `missing_identifier` (400), `plan_limit` (402), `custom_field_not_deletable` (422),
   `invalid_phone`, `invalid_username`.
 - `isRetryable()`, `getRetryAfter()` (seconds, from `Retry-After`), `getRegion()`, `getDetails()`.

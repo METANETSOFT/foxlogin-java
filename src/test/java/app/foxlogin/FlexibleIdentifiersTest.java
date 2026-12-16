@@ -125,7 +125,7 @@ class FlexibleIdentifiersTest {
         ids.put("email", "optional");
         ids.put("phone", "on");
         ids.put("username", "required");
-        ids.put("guest", true);
+        ids.put("guest", true); // older servers still send it; ignored
         ids.put("default_calling_code", "90");
         Map<String, Object> config = new LinkedHashMap<>();
         config.put("id", "app_1");
@@ -195,7 +195,6 @@ class FlexibleIdentifiersTest {
         try (TestHttpServer server = new TestHttpServer(baseRoutes())) {
             AppConfig cfg = client(server).getAppConfig();
             assertEquals("90", cfg.identifiers().defaultCallingCode());
-            assertTrue(cfg.identifiers().guest());
             assertEquals("optional", cfg.identifiers().mode("phone"));
             assertEquals("required", cfg.identifiers().mode("username"));
             assertTrue(cfg.identifiers().enabled("email"));
@@ -265,18 +264,6 @@ class FlexibleIdentifiersTest {
             assertEquals(FoxLoginErrors.INVALID_USERNAME, assertThrows(FoxLoginException.class,
                     () -> fox.signUp(SignUpRequest.builder("DE").username("a@b").build())).getCode());
             assertTrue(calls(server, "/v1/client/sign_up").isEmpty());
-        }
-    }
-
-    @Test
-    void guestAndServerErrorCodesComeThrough() throws IOException {
-        Map<String, Function<TestHttpServer.RecordedCall, TestHttpServer.Response>> routes = baseRoutes();
-        routes.put("/v1/client/sign_up/guest", c -> error(403, "guest_disabled", Map.of()));
-        try (TestHttpServer server = new TestHttpServer(routes)) {
-            FoxLoginException e = assertThrows(FoxLoginException.class, () -> client(server).signUpAsGuest("DE"));
-            assertEquals(FoxLoginErrors.GUEST_DISABLED, e.getCode());
-            assertEquals(403, e.getStatus());
-            assertEquals("DE", body(calls(server, "/v1/client/sign_up/guest").get(0)).get("country").asText());
         }
     }
 
@@ -454,6 +441,14 @@ class FlexibleIdentifiersTest {
             assertEquals("ada", created.get("username").asText());
             assertNull(created.get("email"));
             assertThrows(FoxLoginException.class, () -> UserCreate.builder("DE").name("x").build());
+
+            // A guest: your server creates a username account (no email, no phone).
+            admin.users().create("app_1", UserCreate.builder("TR").username("guest-7f3k").password("s3cret!pass").build());
+            JsonNode guest = body(calls(server, "/v1/applications/app_1/users").get(1));
+            assertEquals(3, guest.size());
+            assertEquals("guest-7f3k", guest.get("username").asText());
+            assertEquals("s3cret!pass", guest.get("password").asText());
+            assertEquals("TR", guest.get("country").asText());
 
             Map<String, LabelValue> labels = admin.users().setLabels("app_1", "usr_eu_1", Map.of("plan", "pro"));
             assertEquals(List.of("pro"), labels.get("plan").values());

@@ -4,6 +4,12 @@ All notable changes to the Fox Login Java SDK are documented here.
 
 ## Unreleased
 
+### Application update carries every setting
+
+- `ApplicationUpdate` carries every setting `PATCH /v1/applications/{app_id}` accepts, among
+  them the password policy, lockout, session, `block_disposable_email` and `allowed_origins`
+  (replaces the list; an empty list allows every origin). Unset fields are not sent.
+
 ### Security fix (fox-operations#3960): `applicationId` is required by default
 
 Every application in a region signs session tokens with the same region key, so a valid
@@ -27,6 +33,19 @@ affected.
 - Migration: call `.applicationId("<your app id>")` on every `VerifyOptions.Builder` (or
   `.multiApp(true)` if you intentionally verify tokens from more than one of your own
   applications and check the audience yourself).
+
+### Guest accounts removed
+
+Fox Login no longer has a special guest-account system (`POST /v1/client/sign_up/guest`, the
+app setting and the `guest_disabled` / `guest_name_unavailable` errors are gone).
+
+- Removed `signUpAsGuest(country)` (frontend and `FoxLoginClient`), the `client.sign_up.guest`
+  built-in operation, `AppConfig.Identifiers.guest()` (an extra `guest` key from older servers
+  is ignored) and `FoxLoginErrors.GUEST_DISABLED`.
+- Guests are now ordinary username accounts that **your server** creates with the secret key:
+  `admin.users().create(appId, UserCreate.builder(country).username(name).password(pw).build())`
+  (no email or phone). The app then signs in with username and password.
+- `Identifier.source()` can still be `guest` on accounts made before.
 
 ### Flexible sign-in identifiers
 
@@ -52,12 +71,12 @@ A user signs in with an email, a phone number (E.164) or a username; email can b
 - Models: `User.phone()`, `phoneVerified()`, `username()`, `identifiers()` (`Identifier`:
   id, kind, value, verified, verifiedAt, primary, source, state), `frozen()`,
   `identifierChange()`. `SessionClaims.phoneNumber()`, `phoneNumberVerified()`,
-  `preferredUsername()`, `req()`. `AppConfig.identifiers()` (modes per kind, `guest`,
+  `preferredUsername()`, `req()`. `AppConfig.identifiers()` (modes per kind,
   `defaultCallingCode`); `FieldRule.effectiveMode()` reads `on` as `optional`;
   `CustomField.offSince()`.
 - Frontend: `signUp(SignUpRequest)` → `SignUpOutcome` (`verification_sent` with `channel`, or an
   immediate sign-in for username-only), `verifySignUp` / `startSignUp` / `checkSignUpCode` with
-  `IdentifierInput`, `completeSignUp(SignUpRequest, code)`, `signUpAsGuest(country)`,
+  `IdentifierInput`, `completeSignUp(SignUpRequest, code)`,
   `sendIdentifierSignInCode` / `signInWithIdentifierCode` (`/v1/client/sign_in/code[/verify]`),
   `startPasswordResetWithIdentifier` / `confirmPasswordResetWithIdentifier`, `locate(IdentifierInput)`,
   `hostForIdentifier(identifier)` (sign-in box rule, `Validators.identifierKind`),
@@ -73,7 +92,7 @@ A user signs in with an email, a phone number (E.164) or a username; email can b
   `unfreeze` (`ManagedIdentifierResult`, `202 approval_requested`), `links().verify`.
 - `FoxLoginErrors`: constants for `strong_factor_required`, `link_stale`,
   `requirements_pending`, `identifier_taken`, `identifier_change_required`, `last_identifier`,
-  `required_identifier`, `identifiers_frozen`, `labels_not_allowed`, `guest_disabled`,
+  `required_identifier`, `identifiers_frozen`, `labels_not_allowed`,
   `missing_identifier`, `plan_limit`, `custom_field_not_deletable`, `invalid_phone`,
   `invalid_username`.
 

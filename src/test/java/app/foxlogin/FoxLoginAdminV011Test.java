@@ -140,6 +140,45 @@ class FoxLoginAdminV011Test {
     }
 
     @Test
+    void updateSendsEverySetFieldAndOmitsUnsetOnes() throws IOException {
+        Map<String, Function<TestHttpServer.RecordedCall, TestHttpServer.Response>> routes = new HashMap<>();
+        routes.put("/v1/applications/app_1", c -> ok(application("EdDSA")));
+        try (TestHttpServer server = new TestHttpServer(routes)) {
+            FoxLoginAdmin admin = FoxLoginAdmin.builder("sk_live_eu_x").baseUrl(server.baseUrl()).build();
+            admin.applications().update("app_1", ApplicationUpdate.builder()
+                    .description("Shop")
+                    .multiEmail(true).defaultCallingCode(null)
+                    .signInMagicLink(true).signInEmailDelivery("api")
+                    .passwordMinLength(10).passwordRequireSymbol(true).passwordLeakedCheck(false)
+                    .lockoutEnabled(true).lockoutMaxAttempts(5)
+                    .sessionIdleTimeoutMinutes(null)
+                    .blockDisposableEmail(true)
+                    .passwordResetMethod("link")
+                    .signUpMode("invitation_only")
+                    .mfaPolicy("required").mfaEmail(true)
+                    .redirectUrls(List.of("https://a.example/cb"))
+                    .allowedOrigins(List.of())
+                    .hosted(Map.of("theme", "dark"))
+                    .passkeys(Map.of("enabled", false))
+                    .build());
+            admin.applications().update("app_1", ApplicationUpdate.builder().build());
+
+            JsonNode expected = MAPPER.readTree("""
+                    {"description":"Shop","identifiers":{"multi_email":true,"default_calling_code":null},
+                     "sign_in":{"magic_link":true,"email_delivery":"api"},
+                     "password":{"min_length":10,"require_symbol":true,"leaked_check":false},
+                     "lockout":{"enabled":true,"max_attempts":5},"session":{"idle_timeout_minutes":null},
+                     "block_disposable_email":true,"password_reset":{"method":"link"},
+                     "sign_up":{"mode":"invitation_only"},"mfa":{"policy":"required","email":true},
+                     "redirect_urls":["https://a.example/cb"],"allowed_origins":[],
+                     "hosted":{"theme":"dark"},"passkeys":{"enabled":false}}
+                    """);
+            assertEquals(expected, body(server.calls().get(0)));
+            assertEquals(0, body(server.calls().get(1)).size());
+        }
+    }
+
+    @Test
     void organizationClaimLink() throws IOException {
         Map<String, Function<TestHttpServer.RecordedCall, TestHttpServer.Response>> routes = new HashMap<>();
         routes.put("/v1/claim-link", c -> ok(Map.of("claim_url", "https://foxlogin.app/claim/tok")));

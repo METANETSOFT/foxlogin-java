@@ -415,17 +415,6 @@ public final class FoxLoginFrontend {
         return engine.completeSignIn(engine.op("client.sign_up.complete"), body, host);
     }
 
-    /**
-     * A guest account (random {@code guest-…} username) in {@code country}'s region; signs in.
-     *
-     * @throws FoxLoginException {@code guest_disabled} (403) unless the application allows guests
-     */
-    public SignInResult signUpAsGuest(String country) {
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put("country", country);
-        return engine.completeSignIn(engine.op("client.sign_up.guest"), body, engine.signUpHost(country));
-    }
-
     // ---- requirements (restricted sign-ins) ----
 
     /**

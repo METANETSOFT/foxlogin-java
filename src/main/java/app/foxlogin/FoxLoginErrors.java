@@ -30,11 +30,9 @@ public final class FoxLoginErrors {
     public static final String IDENTIFIERS_FROZEN = "identifiers_frozen";
     /** 400: end users cannot pick labels at sign-up; set them from your backend. */
     public static final String LABELS_NOT_ALLOWED = "labels_not_allowed";
-    /** 403: the application does not allow guest accounts. */
-    public static final String GUEST_DISABLED = "guest_disabled";
     /** 400 (or 0, checked before sending): no email, phone or username given. */
     public static final String MISSING_IDENTIFIER = "missing_identifier";
-    /** 402: the plan does not include this (guests, several values of a kind). */
+    /** 402: the plan does not include this (several values of a kind). */
     public static final String PLAN_LIMIT = "plan_limit";
     /** 422: a custom field is deleted only after it has been off for 30 days. */
     public static final String CUSTOM_FIELD_NOT_DELETABLE = "custom_field_not_deletable";

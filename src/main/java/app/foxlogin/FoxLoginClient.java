@@ -220,11 +220,6 @@ public final class FoxLoginClient {
         return core.completeSignUp(request, code);
     }
 
-    /** See {@link FoxLoginFrontend#signUpAsGuest(String)}. */
-    public SignInResult signUpAsGuest(String country) {
-        return core.signUpAsGuest(country);
-    }
-
     public CodeSentResult sendIdentifierSignInCode(String identifier) {
         return core.sendIdentifierSignInCode(identifier);
     }

@@ -95,7 +95,6 @@ final class BuiltinOperations {
             op("client.sign_up", "POST", "/v1/client/sign_up", "region"),
             op("client.sign_up.code", "POST", "/v1/client/sign_up/code", "region"),
             op("client.sign_up.complete", "POST", "/v1/client/sign_up/complete", "region"),
-            op("client.sign_up.guest", "POST", "/v1/client/sign_up/guest", "region"),
             op("client.sign_up.start", "POST", "/v1/client/sign_up/start", "region"),
             op("client.sign_up.verify", "POST", "/v1/client/sign_up/verify", "region"),
             op("client.step_up", "POST", "/v1/client/step_up", "region"),
