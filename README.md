@@ -504,49 +504,65 @@ TokenVerifier.requireFreshAuth(claims, FreshAuthOptions.builder()
 // send it to the client, which calls fox.stepUp(...) and retries.
 ```
 
-### Spring Boot: authenticating requests with a filter
+### Spring Boot: `foxlogin-spring-boot`
+
+A separate artifact. `app.foxlogin:foxlogin` itself has no Spring dependency, so apps that do
+not use Spring Boot never compile or ship any of it. Add the module next to the SDK (built
+locally with `mvn -f pom-modules.xml install`, the coordinates are
+`app.foxlogin:foxlogin-spring-boot:0.11.0-beta.2`):
+
+```xml
+<dependency>
+  <groupId>app.foxlogin</groupId>
+  <artifactId>foxlogin-spring-boot</artifactId>
+  <version>0.11.0-beta.2</version>
+</dependency>
+```
+
+It auto-configures (servlet Spring MVC applications) a filter that reads the access token from
+`Authorization: Bearer …`, else from the `foxlogin_token` cookie, verifies it and sets the claims
+on the request. Without a valid token a protected request is answered with `401` and
+`{"error": {"code": "signed_out" | "invalid_token" | "wrong_application", "message": …}}`
+(`403 requirements_pending` for a restricted token); a failed label or freshness check answers
+`403` (`forbidden` / `step_up_required`), the same answers as the other Fox Login SDKs.
+
+```properties
+foxlogin.application-id=app_...
+# answered with 401 without a valid token (Spring path patterns)
+foxlogin.protected-paths=/api/**
+```
 
 ```java
-import app.foxlogin.FoxLoginException;
 import app.foxlogin.SessionClaims;
-import app.foxlogin.TokenVerifier;
-import jakarta.servlet.FilterChain;
-import jakarta.servlet.ServletException;
-import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpServletResponse;
-import org.springframework.stereotype.Component;
-import org.springframework.web.filter.OncePerRequestFilter;
+import app.foxlogin.spring.FoxLoginRequired;
+import app.foxlogin.spring.FoxUser;
 
-import java.io.IOException;
-
-@Component
-public class FoxLoginAuthFilter extends OncePerRequestFilter {
-
-    public static final String CLAIMS_ATTRIBUTE = "foxlogin.claims";
-
-    private final TokenVerifier verifier = new TokenVerifier();
-
-    @Override
-    protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
-            FilterChain chain) throws ServletException, IOException {
-        String header = request.getHeader("Authorization");
-        if (header == null || !header.startsWith("Bearer ")) {
-            response.sendError(HttpServletResponse.SC_UNAUTHORIZED, "Missing bearer token");
-            return;
-        }
-        try {
-            SessionClaims claims = verifier.verify(header.substring("Bearer ".length()));
-            request.setAttribute(CLAIMS_ATTRIBUTE, claims);
-            chain.doFilter(request, response);
-        } catch (FoxLoginException e) {
-            response.sendError(HttpServletResponse.SC_UNAUTHORIZED, e.getCode());
-        }
+@RestController
+class StoreController {
+    @GetMapping("/api/me")
+    Map<String, Object> me(@FoxUser SessionClaims user) {
+        return Map.of("id", user.sub());
     }
+
+    @FoxLoginRequired(label = "role", anyOf = {"admin", "owner"})
+    @DeleteMapping("/stores/{id}")
+    void delete(@PathVariable String id) { ... }
+
+    @FoxLoginRequired(maxAgeSeconds = 300, mfa = true)
+    @PostMapping("/payouts")
+    void payout() { ... }
 }
 ```
 
-Downstream controllers read the authenticated user with
-`(SessionClaims) request.getAttribute(FoxLoginAuthFilter.CLAIMS_ATTRIBUTE)`.
+- `foxlogin.application-id` is required (startup fails without it), unless
+  `foxlogin.multi-app=true` for a backend that serves several of your own applications and checks
+  `SessionClaims.app()` itself. Other properties: `cookie-name` (empty reads the header only),
+  `discovery-url`, `issuer`, `jwks-url`, `algorithm`, `allowed-hosts`, `enabled`.
+- Requests outside `protected-paths` always go on; `@FoxUser` is then `null` when signed out.
+  `@FoxLoginRequired` on a controller or method answers 401/403 itself.
+- `FoxLoginAuth.claims(request)` reads the claims anywhere (attribute `foxlogin.claims`).
+- Replace any part by declaring your own bean: `TokenVerifier`, `VerifyOptions` (e.g. with
+  pinned keys in tests), `FoxLoginAuth`.
 
 ## Management API (server, secret key)
 
@@ -757,7 +773,8 @@ Every failed call throws `FoxLoginException` (unchecked), with:
 ## Building
 
 ```
-mvn -q -B test
+mvn -q -B test                    # the SDK alone (no framework)
+mvn -q -B -f pom-modules.xml test # the SDK and foxlogin-spring-boot
 ```
 
 The tests run offline: local HTTP servers stand in for Fox Login, and keys are generated in

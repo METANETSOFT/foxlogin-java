@@ -24,6 +24,20 @@ All notable changes to the Fox Login Java SDK are documented here.
   `identifier_change_required` stays for the Management API user update (owners are not subject
   to 2FA).
 
+### New module: `foxlogin-spring-boot`
+
+Spring Boot integration as a separate artifact (`foxlogin-spring-boot/`, built together with the
+SDK by `pom-modules.xml`), so `app.foxlogin:foxlogin` keeps no Spring dependency.
+
+- Auto-configuration (servlet applications): `FoxLoginFilter` reads the token from
+  `Authorization: Bearer` or the `foxlogin_token` cookie, verifies it and sets the claims as the
+  request attribute `foxlogin.claims`; `foxlogin.protected-paths` are answered with
+  `401 {"error": {"code", "message"}}` (`403 requirements_pending` for a restricted token).
+- `@FoxLoginRequired` (401; `label`/`anyOf` → 403 `forbidden`; `maxAgeSeconds`/`mfa`/
+  `mfaMaxAgeSeconds` → 403 `step_up_required`) and `@FoxUser SessionClaims` parameters.
+- `foxlogin.application-id` is required at startup unless `foxlogin.multi-app=true`.
+- README: the hand-written Spring filter sample is replaced by the module.
+
 ### Security fix (fox-operations#3960): `applicationId` is required by default
 
 Every application in a region signs session tokens with the same region key, so a valid
