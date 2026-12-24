@@ -13,6 +13,14 @@ public final class FoxLoginErrors {
     public static final String STRONG_FACTOR_REQUIRED = "strong_factor_required";
     /** 410: the link points at a value or user that changed since it was sent. */
     public static final String LINK_STALE = "link_stale";
+    /**
+     * 400: a magic link was opened by a client that did not ask for it (its PKCE verifier is
+     * missing or another one). Nobody is signed in and the link stays usable: open it where it was
+     * asked for, or enter the six-digit code from the same email there.
+     */
+    public static final String LINK_OTHER_BROWSER = "link_other_browser";
+    /** 0 (checked before sending): a magic-link code was entered, but no link was asked for here in the last 15 minutes. */
+    public static final String MAGIC_LINK_NOT_STARTED = "magic_link_not_started";
     /** 403: the token is a restricted requirements token, not a signed-in session. */
     public static final String REQUIREMENTS_PENDING = "requirements_pending";
     /** 401: {@code VerifyOptions.applicationId} is required by default (fox-operations#3960) and

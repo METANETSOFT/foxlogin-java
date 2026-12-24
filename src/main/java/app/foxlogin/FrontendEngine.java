@@ -9,6 +9,8 @@ import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -69,6 +71,9 @@ public final class FrontendEngine {
     private volatile AppConfig config;
     /** Where the deployment's servers are and which one answers which operation. */
     private final Discovery discovery;
+
+    /** Values the session storage refused to keep, by full key: this instance holds them instead. */
+    private final Map<String, String> unstored = new ConcurrentHashMap<>();
 
     private volatile StoredSession session;
     private CompletableFuture<String> inflightRefresh;
@@ -732,6 +737,46 @@ public final class FrontendEngine {
         return s.user();
     }
 
+    // ---- values a feature keeps next to the session ----
+
+    /**
+     * What a feature kept under {@code <storage key>:<name>} in the session storage, or
+     * {@code null}. Read from the storage on every call, so another client on the same storage
+     * finds it.
+     */
+    public String storedValue(String name) {
+        String key = storageKey + ":" + name;
+        String held = unstored.get(key);
+        if (held != null) {
+            return held;
+        }
+        try {
+            return storage.get(key);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /**
+     * Keeps {@code value} under {@code <storage key>:<name>} ({@code null} removes it). Best effort
+     * like the session: when the storage fails, this instance holds the value.
+     */
+    public void storeValue(String name, String value) {
+        String key = storageKey + ":" + name;
+        unstored.remove(key);
+        try {
+            if (value == null) {
+                storage.remove(key);
+            } else {
+                storage.set(key, value);
+            }
+        } catch (Exception e) {
+            if (value != null) {
+                unstored.put(key, value);
+            }
+        }
+    }
+
     // ---- tokens ----
 
     public String getToken() {
@@ -841,6 +886,16 @@ public final class FrontendEngine {
             throw emptyResponse();
         }
         return value;
+    }
+
+    /** The PKCE S256 challenge of a verifier: base64url (no padding) of its SHA-256. */
+    public static String s256(String codeVerifier) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(codeVerifier.getBytes(StandardCharsets.US_ASCII));
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(digest);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is not available", e);
+        }
     }
 
     public static String encode(String value) {
