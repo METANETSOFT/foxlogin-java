@@ -143,8 +143,9 @@ All additions; nothing above changes its meaning. Names are the JavaScript ones.
 | `lookupInvitation({token})` | `POST /v1/client/invitations/lookup` | host of the region in the token (`fit_tr_…`), follows one `wrong_region` |
 | `acceptInvitation({token, password?, name?, profile?})` | `POST /v1/client/invitations/accept` | sign-in result |
 | `oauthSignInUrl({provider, redirectUri, state?, country?})` | `GET /v1/oauth/{provider}/start` | `google`, `microsoft`, `github`, `apple`; the return is handled like Google's |
-| `sendMagicLink({email, redirectUri})` | `POST /v1/client/sign_in/magic_link` | body `redirect_uri`; `202 link_sent` |
-| `signInWithMagicLink({token, region?})` | `POST /v1/client/sign_in/magic_link/verify` | `fox_magic` and `fox_region` of the link; no state check (the link may open elsewhere) |
+| `sendMagicLink({email, redirectUri, codeChallenge?})` | `POST /v1/client/sign_in/magic_link` | body `redirect_uri`, `code_challenge` (required by the server); `202 link_sent`. See "Magic links and PKCE" |
+| `signInWithMagicLink({token, region?, codeVerifier?})` | `POST /v1/client/sign_in/magic_link/verify` | `fox_magic` and `fox_region` of the link; body `token`, `code_verifier`; `400 link_other_browser` without the right verifier |
+| `signInWithMagicLinkCode({email, code, codeVerifier?})` | `POST /v1/client/sign_in/magic_link/code` | the six-digit code of the same email; body `email`, `code`, `code_verifier`; host of the email's region |
 | `sendMfaSmsCode({mfaToken})` | `POST /v1/client/sign_in/mfa/sms` | then `verifyMfa({mfaToken, code, factor: "sms"})` (`factor` is sent only when given) |
 | `setupSmsMfa({phone, mfaToken?})`, `enableSmsMfa({code, mfaToken?})` | `POST /v1/client/mfa/sms/setup`, `…/enable` | Bearer, or `mfa_token` in the body during `mfa_setup_required`; enable with `mfa_token` also returns the session |
 | `sendSmsMfaCode()`, `removeSmsMfa({code})` | `POST /v1/client/mfa/sms/send`, `…/remove` | Bearer |
@@ -160,6 +161,28 @@ All additions; nothing above changes its meaning. Names are the JavaScript ones.
 platforms with a WebAuthn API may add helpers that run the prompt (`registerPasskey`,
 `signInWithPasskey`, `verifyMfaWithPasskey`); the others expose only the start/finish pairs and the
 application passes the platform's credential JSON through.
+
+#### Magic links and PKCE
+
+A link and its code only sign in the client that asked (RFC 7636, S256).
+
+- The verifier is 32 random bytes in base64url without padding (43 characters); the challenge is
+  the base64url SHA-256 of the verifier (`createPkce()` makes both).
+- The SDK keeps the verifier in the session storage under `<storage key>:magic` as
+  `{"v": "<verifier>", "at": <unix ms>}`, live for 15 minutes after the last request. Missing,
+  malformed or expired counts as none. It is never logged.
+- `sendMagicLink` without `codeChallenge` uses the live stored verifier or makes a new one, stores
+  it with the current time before the request and sends its challenge, so an earlier link still
+  works. With `codeChallenge` it stores nothing.
+- The sign-in calls send `codeVerifier`, else the stored verifier. When the call succeeds (any
+  result, `mfa_required` too) the stored verifier is removed, unless the caller passed its own; on
+  an error it is kept.
+- `signInWithMagicLink` without a verifier is still sent; the server answers `link_other_browser`
+  (the link stays usable) or `invalid_link`. `signInWithMagicLinkCode` without one raises
+  `magic_link_not_started` (status 0) and sends nothing.
+- A web backend that serves several visitors keeps each verifier in the visitor's own server-side
+  session and passes `codeChallenge` / `codeVerifier`; the stored verifier is for one user per
+  client.
 
 ### Management client
 

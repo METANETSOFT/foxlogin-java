@@ -317,14 +317,17 @@ class FoxLoginClientV010Test {
             assertEquals("provider", bad.getDetails().get("field"));
 
             assertEquals("link_sent", fox.sendMagicLink("a@b.com", "https://app.example/cb").status());
-            assertEquals("https://app.example/cb", str(calls(r.tr, "/v1/client/sign_in/magic_link").get(0), "redirect_uri"));
+            TestHttpServer.RecordedCall asked = calls(r.tr, "/v1/client/sign_in/magic_link").get(0);
+            assertEquals("https://app.example/cb", str(asked, "redirect_uri"));
 
-            // The link may open in another browser: no state check.
+            // Bound to this client by the stored verifier (PKCE); the state is for social returns only.
             GoogleRedirectResult redirect = fox.handleRedirect("https://app.example/cb?fox_magic=fml_1&fox_region=tr",
                     "state-of-another-browser");
             SignInResult.MfaRequired mfa = assertInstanceOf(SignInResult.MfaRequired.class,
                     assertInstanceOf(GoogleRedirectResult.Completed.class, redirect).result());
             assertEquals(List.of("totp", "sms"), mfa.factors());
+            assertEquals(str(asked, "code_challenge"),
+                    FrontendEngine.s256(str(calls(r.tr, "/v1/client/sign_in/magic_link/verify").get(0), "code_verifier")));
 
             fox.sendMfaSmsCode("mfa_1");
             assertEquals("mfa_1", str(calls(r.tr, "/v1/client/sign_in/mfa/sms").get(0), "mfa_token"));
