@@ -32,7 +32,7 @@ class FrontendServerSplitTest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final List<String> FEATURE_METHODS = List.of("listPasskeys", "startPasskeySignIn", "oauthSignInUrl",
-            "googleSignInUrl", "handleRedirect", "sendMagicLink", "setupTotp", "stepUp", "sendSmsCode",
+            "googleSignInUrl", "handleRedirect", "sendMagicLink", "signInWithMagicLink", "signInWithMagicLinkCode", "setupTotp", "stepUp", "sendSmsCode",
             "hostedSignInUrl", "acceptInvitation", "lookupInvitation");
 
     private static Set<String> publicInstanceMethods(Class<?> type) {

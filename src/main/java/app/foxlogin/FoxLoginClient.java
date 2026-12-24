@@ -451,9 +451,13 @@ public final class FoxLoginClient {
 
     /**
      * The return page of social sign-in and of magic links, both: a {@code fox_magic} return signs
-     * in with {@link MagicLink#handleMagicLinkRedirect} (no state check; result
-     * {@link GoogleRedirectResult.Completed}), anything else goes to {@link Social#handleRedirect}.
-     * Returns {@code null} when the URL is neither.
+     * in with {@link MagicLink#handleMagicLinkRedirect(FoxLoginFrontend, String)} and the verifier
+     * {@link #sendMagicLink(String, String)} kept (result {@link GoogleRedirectResult.Completed};
+     * {@code expectedState} is for social returns only), anything else goes to
+     * {@link Social#handleRedirect}. Returns {@code null} when the URL is neither.
+     *
+     * @throws FoxLoginException {@code link_other_browser} (400) for a magic link this client did
+     *     not ask for: nobody is signed in and the link stays usable
      */
     public GoogleRedirectResult handleRedirect(String url, String expectedState) {
         SignInResult magic = MagicLink.handleMagicLinkRedirect(core, url);
@@ -465,12 +469,34 @@ public final class FoxLoginClient {
 
     // ---- magic links (app.foxlogin.frontend.magiclink.MagicLink) ----
 
+    /** See {@link MagicLink#sendMagicLink(FoxLoginFrontend, String, String)}. */
     public StatusResult sendMagicLink(String email, String redirectUri) {
         return MagicLink.sendMagicLink(core, email, redirectUri);
     }
 
+    /** See {@link MagicLink#sendMagicLink(FoxLoginFrontend, String, String, String)}. */
+    public StatusResult sendMagicLink(String email, String redirectUri, String codeChallenge) {
+        return MagicLink.sendMagicLink(core, email, redirectUri, codeChallenge);
+    }
+
+    /** See {@link MagicLink#signInWithMagicLink(FoxLoginFrontend, String, String)}. */
     public SignInResult signInWithMagicLink(String token, String region) {
         return MagicLink.signInWithMagicLink(core, token, region);
+    }
+
+    /** See {@link MagicLink#signInWithMagicLink(FoxLoginFrontend, String, String, String)}. */
+    public SignInResult signInWithMagicLink(String token, String region, String codeVerifier) {
+        return MagicLink.signInWithMagicLink(core, token, region, codeVerifier);
+    }
+
+    /** See {@link MagicLink#signInWithMagicLinkCode(FoxLoginFrontend, String, String)}. */
+    public SignInResult signInWithMagicLinkCode(String email, String code) {
+        return MagicLink.signInWithMagicLinkCode(core, email, code);
+    }
+
+    /** See {@link MagicLink#signInWithMagicLinkCode(FoxLoginFrontend, String, String, String)}. */
+    public SignInResult signInWithMagicLinkCode(String email, String code, String codeVerifier) {
+        return MagicLink.signInWithMagicLinkCode(core, email, code, codeVerifier);
     }
 
     // ---- SMS sign-in (app.foxlogin.frontend.sms.Sms) ----
@@ -579,7 +605,10 @@ public final class FoxLoginClient {
 
     // ---- hosted pages (app.foxlogin.frontend.hosted.Hosted) ----
 
-    /** A random PKCE code verifier (43 characters) and its S256 challenge, for the hosted pages. */
+    /**
+     * A random PKCE code verifier (43 characters) and its S256 challenge, for the hosted pages and
+     * for magic links whose verifier the application keeps itself.
+     */
     public static Pkce createPkce() {
         return Hosted.createPkce();
     }

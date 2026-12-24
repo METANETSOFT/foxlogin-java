@@ -8,7 +8,6 @@ import app.foxlogin.frontend.FoxLoginFrontend;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -28,18 +27,15 @@ public final class Hosted {
     private Hosted() {
     }
 
-    /** A random PKCE code verifier (43 characters) and its S256 challenge. */
+    /**
+     * A random PKCE code verifier (43 characters) and its S256 challenge, for the hosted pages and
+     * for magic links whose verifier the application keeps itself.
+     */
     public static Pkce createPkce() {
         byte[] bytes = new byte[32];
         RANDOM.nextBytes(bytes);
-        Base64.Encoder b64 = Base64.getUrlEncoder().withoutPadding();
-        String verifier = b64.encodeToString(bytes);
-        try {
-            byte[] digest = MessageDigest.getInstance("SHA-256").digest(verifier.getBytes(StandardCharsets.US_ASCII));
-            return new Pkce(verifier, b64.encodeToString(digest));
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("SHA-256 is not available", e);
-        }
+        String verifier = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+        return new Pkce(verifier, FrontendEngine.s256(verifier));
     }
 
     /**

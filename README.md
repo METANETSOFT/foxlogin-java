@@ -23,13 +23,13 @@ this repository's tags:
 <dependency>
   <groupId>com.github.METANETSOFT</groupId>
   <artifactId>foxlogin-java</artifactId>
-  <version>v1.12.0</version>
+  <version>v1.12.1</version>
 </dependency>
 ```
 
 Gradle: `repositories { maven { url "https://jitpack.io" } }` and
-`implementation "com.github.METANETSOFT:foxlogin-java:v1.12.0"`. (On Maven Central, and built
-locally with `mvn install`, the coordinates are `app.foxlogin:foxlogin:1.12.0`.)
+`implementation "com.github.METANETSOFT:foxlogin-java:v1.12.1"`. (On Maven Central, and built
+locally with `mvn install`, the coordinates are `app.foxlogin:foxlogin:1.12.1`.)
 
 ## Two entry points: frontend and server
 
@@ -47,7 +47,7 @@ feature class, nor the server side.
 | Package | Class | Functions |
 |---|---|---|
 | `app.foxlogin.frontend.social` | `Social` | `oauthSignInUrl` (Google, Microsoft, GitHub, Apple), `googleSignInUrl`, `handleRedirect` (social returns only), `exchangeGoogleCode`, `completeGoogleSignUp` |
-| `app.foxlogin.frontend.magiclink` | `MagicLink` | `sendMagicLink`, `handleMagicLinkRedirect`, `signInWithMagicLink` |
+| `app.foxlogin.frontend.magiclink` | `MagicLink` | `sendMagicLink`, `handleMagicLinkRedirect`, `signInWithMagicLink`, `signInWithMagicLinkCode` |
 | `app.foxlogin.frontend.passkeys` | `Passkeys` | `startPasskeySignIn`, `finishPasskeySignIn`, `startPasskeyRegistration`, `finishPasskeyRegistration`, `listPasskeys`, `renamePasskey`, `deletePasskey`, `startPasskeyMfa`, `finishPasskeyMfa` |
 | `app.foxlogin.frontend.mfa` | `Mfa` | `setupTotp`, `enableTotp`, `disableTotp`, `setupSmsMfa`, `enableSmsMfa`, `sendMfaSmsCode`, `sendSmsMfaCode`, `removeSmsMfa`, `stepUp` |
 | `app.foxlogin.frontend.sms` | `Sms` | `sendSmsCode`, `signInWithSms` |
@@ -350,7 +350,7 @@ fox.updateProfile("Ece", Map.of("username", "ece")); // only "user can edit" fie
 `updateProfile` errors: `field_not_editable`, `missing_field`, `invalid_field` (400),
 `field_taken` (409); both calls throw `signed_out` (401) when nobody is signed in.
 
-### Sign-up in steps, reset links, magic links and other providers
+### Sign-up in steps, reset links and other providers
 
 ```java
 // Sign-up in three steps: email first, then the code, then the password and fields.
@@ -364,13 +364,9 @@ fox.startPasswordReset(email, "https://app.example/reset");
 fox.checkPasswordResetLink(token);                    // "valid", or invalid_token
 fox.confirmPasswordResetLink(token, newPassword);     // signs in
 
-// Magic links: the email links to your redirect URI with fox_magic and fox_region.
-fox.sendMagicLink(email, "https://app.example/callback");
-// On that page (no state check: the link may open in another browser):
-GoogleRedirectResult back = fox.handleRedirect(currentUrl);
-
 // Google, Microsoft, GitHub and Apple start the same way and return to handleRedirect.
 String url = fox.oauthSignInUrl("github", "https://app.example/callback", state, null);
+GoogleRedirectResult back = fox.handleRedirect(currentUrl, state);
 ```
 
 `fox_error` on the return throws `FoxLoginException` with that code ("The sign-in did not
@@ -381,6 +377,56 @@ factors (`totp`, `sms`, `passkey`). For SMS, `fox.sendMfaSmsCode(mfaToken)` then
 `fox.verifyMfa(mfaToken, code, "sms")`. SMS as a second factor is set up with
 `setupSmsMfa(phone, mfaToken)` and `enableSmsMfa(code, mfaToken)` (`mfaToken` `null` for the
 signed-in user), and removed with `sendSmsMfaCode()` and `removeSmsMfa(code)`.
+
+### Magic links
+
+The email carries a link to your redirect URI (with `fox_magic` and `fox_region`) and a six-digit
+code. Both work once, for 15 minutes, and only for the client that asked (PKCE, S256).
+
+**App or desktop: one client with a persistent storage.** `sendMagicLink` makes the PKCE verifier
+and keeps it in the client's `SessionStorage` for 15 minutes; the sign-in calls use it and remove
+it after a successful sign-in. With the default `MemorySessionStorage` the verifier is lost when
+the app restarts before the link is opened.
+
+```java
+FoxLoginClient fox = FoxLoginClient.builder("pk_live_eu_...").storage(myStorage).build();
+fox.sendMagicLink(email, "https://app.example/callback");       // always "link_sent"
+
+// When the link opens your app or page:
+GoogleRedirectResult back = fox.handleRedirect(currentUrl);     // GoogleRedirectResult.Completed
+
+// The email was opened on another device: the user types its six-digit code here.
+SignInResult r = fox.signInWithMagicLinkCode(email, "482913");
+```
+
+Asking for another link keeps the verifier, so an earlier link still works.
+
+**Web backend: keep the verifier in the visitor's own session.** One client must not be shared by
+several visitors with the stored verifier: they would all use the same one, and a link one visitor
+asked for would sign in another. Make a pair per visitor and pass it in; the client then stores no
+verifier. The client also holds the signed-in user, so make one per request.
+
+```java
+import app.foxlogin.frontend.magiclink.MagicLink;
+
+Pkce pkce = FoxLoginClient.createPkce();
+httpSession.setAttribute("magic_verifier", pkce.codeVerifier()); // server side, this visitor only
+fox.sendMagicLink(email, "https://app.example/callback", pkce.codeChallenge());
+
+// On https://app.example/callback, in the same visitor's session:
+String verifier = (String) httpSession.getAttribute("magic_verifier");
+SignInResult r = MagicLink.handleMagicLinkRedirect(fox.frontend(), currentUrl, verifier);
+// or with the code from the email:
+SignInResult c = fox.signInWithMagicLinkCode(email, "482913", verifier);
+```
+
+| Code | Meaning |
+|---|---|
+| `link_other_browser` (400) | The link is good, but this client did not ask for it. Nobody is signed in and the link stays usable: ask the user to open it where they asked for it, or to enter the six-digit code there |
+| `magic_link_not_started` (0) | `signInWithMagicLinkCode` without a verifier: no link was asked for here in the last 15 minutes. Nothing was sent; send a new link |
+| `invalid_link` (400) | The link was used, has expired or is wrong |
+| `invalid_code` | Wrong six-digit code |
+| `too_many_wrong_codes` | Wait `getRetryAfter()` seconds; the link itself keeps working |
 
 ### Passkeys
 
@@ -510,13 +556,13 @@ TokenVerifier.requireFreshAuth(claims, FreshAuthOptions.builder()
 A separate artifact. `app.foxlogin:foxlogin` itself has no Spring dependency, so apps that do
 not use Spring Boot never compile or ship any of it. Add the module next to the SDK (built
 locally with `mvn -f pom-modules.xml install`, the coordinates are
-`app.foxlogin:foxlogin-spring-boot:1.12.0`):
+`app.foxlogin:foxlogin-spring-boot:1.12.1`):
 
 ```xml
 <dependency>
   <groupId>app.foxlogin</groupId>
   <artifactId>foxlogin-spring-boot</artifactId>
-  <version>1.12.0</version>
+  <version>1.12.1</version>
 </dependency>
 ```
 
@@ -768,7 +814,8 @@ Every failed call throws `FoxLoginException` (unchecked), with:
   `identifier_change_required` (Management API user update), `last_identifier`, `required_identifier` (409),
   `identifiers_frozen` (423), `labels_not_allowed` (400),
   `missing_identifier` (400), `plan_limit` (402), `custom_field_not_deletable` (422),
-  `invalid_phone`, `invalid_username`.
+  `invalid_phone`, `invalid_username`. Magic links add `link_other_browser` (400) and
+  `magic_link_not_started` (0, checked before sending).
 - `isRetryable()`, `getRetryAfter()` (seconds, from `Retry-After`), `getRegion()`, `getDetails()`.
 
 ## Building
