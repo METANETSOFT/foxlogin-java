@@ -13,6 +13,7 @@ import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 
@@ -304,12 +305,12 @@ class FoxLoginClientV010Test {
                         "/v1/client/mfa/sms/setup", c -> ok(Map.of("status", "code_sent"))))) {
             FoxLoginClient fox = r.fox;
 
-            String url = fox.oauthSignInUrl("github", "https://app.example/cb", "s1", "TR");
+            String url = fox.oauthSignInUrl("github", "https://app.example/cb", "s1", "TR", "abc");
             assertEquals(r.eu.baseUrl() + "/v1/oauth/github/start", pathOf(url));
             assertEquals(Map.of("publishable_key", "pk_live_eu_x", "redirect_uri", "https://app.example/cb", "state", "s1",
-                    "country", "TR"), query(url));
-            assertEquals(Map.of("publishable_key", "pk_live_eu_x", "redirect_uri", "https://app.example/cb"),
-                    query(fox.oauthSignInUrl("apple", "https://app.example/cb", null, null)));
+                    "code_challenge", "abc", "code_challenge_method", "S256", "country", "TR"), query(url));
+            assertEquals(Set.of("publishable_key", "redirect_uri", "state", "code_challenge", "code_challenge_method"),
+                    query(fox.oauthSignInUrl("apple", "https://app.example/cb", null, null)).keySet());
             FoxLoginException bad = assertThrows(FoxLoginException.class,
                     () -> fox.oauthSignInUrl("facebook", "https://app.example/cb", null, null));
             assertEquals("invalid_provider", bad.getCode());
@@ -342,12 +343,12 @@ class FoxLoginClientV010Test {
             assertEquals("+905321112233", str(calls(r.tr, "/v1/client/mfa/sms/setup").get(0), "phone"));
 
             FoxLoginException denied = assertThrows(FoxLoginException.class,
-                    () -> fox.handleRedirect("https://app.example/cb?fox_error=email_not_verified"));
+                    () -> fox.handleRedirect("https://app.example/cb?fox_error=email_not_verified&state=s1", "s1"));
             assertEquals("email_not_verified", denied.getCode());
             assertFalse(denied.isRetryable());
             assertTrue(denied.getMessage().contains("sign-in did not finish"));
             assertTrue(assertThrows(FoxLoginException.class,
-                    () -> fox.handleRedirect("https://app.example/cb?fox_error=server_error")).isRetryable());
+                    () -> fox.handleRedirect("https://app.example/cb?fox_error=server_error&state=s1", "s1")).isRetryable());
         }
     }
 

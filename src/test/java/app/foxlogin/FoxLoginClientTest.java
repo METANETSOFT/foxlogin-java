@@ -249,9 +249,9 @@ class FoxLoginClientTest {
 
             FoxLoginClient eu = FoxLoginClient.builder("pk_live_eu_x").build();
             assertEquals("https://eu.auth.foxlogin.app/v1/oauth/google/start?publishable_key=pk_live_eu_x"
-                            + "&redirect_uri=https%3A%2F%2Fa.example%2Fcb&state=s1&country=TR",
-                    eu.googleSignInUrl("https://a.example/cb", "s1", "TR"));
-            assertTrue(!eu.googleSignInUrl("https://a.example/cb").contains("state="));
+                            + "&redirect_uri=https%3A%2F%2Fa.example%2Fcb&state=s1&code_challenge=abc&code_challenge_method=S256&country=TR",
+                    eu.googleSignInUrl("https://a.example/cb", "s1", "TR", "abc"));
+            assertTrue(eu.googleSignInUrl("https://a.example/cb").contains("&state="));
 
             FoxLoginClient fox = FoxLoginClient.builder("pk_live_eu_x").baseUrl(server.baseUrl()).build();
             assertTrue(fox.exchangeGoogleCode("fx1") instanceof SignInResult.SignedIn);
@@ -508,7 +508,7 @@ class FoxLoginClientTest {
             FoxLoginClient fox = FoxLoginClient.builder("pk_live_eu_x").baseUrl(server.baseUrl()).build();
 
             GoogleRedirectResult r = fox.handleRedirect(
-                    "https://a.example/cb?fox_status=profile_required&fox_ticket=fxc_2&fox_fields=username,phone&fox_country=DE");
+                    "https://a.example/cb?fox_status=profile_required&fox_ticket=fxc_2&fox_fields=username,phone&fox_country=DE&state=s1", "s1");
             assertEquals(new GoogleRedirectResult.ProfileRequired("fxc_2", List.of("username", "phone"), "DE"), r);
 
             FoxLoginException bad = assertThrows(FoxLoginException.class,
@@ -529,9 +529,9 @@ class FoxLoginClientTest {
         FoxLoginClient fox = FoxLoginClient.builder("pk_live_eu_x").baseUrl("http://127.0.0.1:1").build();
         assertNull(fox.handleRedirect("https://a.example/cb?x=1"));
         assertEquals(new GoogleRedirectResult.CountryRequired("fxc_1"),
-                fox.handleRedirect("https://a.example/cb?fox_status=country_required&fox_ticket=fxc_1"));
+                fox.handleRedirect("https://a.example/cb?fox_status=country_required&fox_ticket=fxc_1&state=s1", "s1"));
         GoogleRedirectResult noCountry = fox.handleRedirect(
-                "https://a.example/cb?fox_status=profile_required&fox_ticket=t&fox_fields=");
+                "https://a.example/cb?fox_status=profile_required&fox_ticket=t&fox_fields=&state=s1", "s1");
         assertEquals(new GoogleRedirectResult.ProfileRequired("t", List.of(), null), noCountry);
         FoxLoginException denied = assertThrows(FoxLoginException.class,
                 () -> fox.handleRedirect("https://a.example/cb?fox_error=access_denied"));

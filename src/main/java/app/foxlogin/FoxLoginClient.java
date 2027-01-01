@@ -432,6 +432,19 @@ public final class FoxLoginClient {
         return Social.exchangeGoogleCode(core, code, region);
     }
 
+    public SignInResult exchangeGoogleCode(String code, String region, String codeVerifier) {
+        return Social.exchangeGoogleCode(core, code, region, codeVerifier);
+    }
+
+    public String googleSignInUrl(String redirectUri, String state, String country, String codeChallenge) {
+        return Social.googleSignInUrl(core, redirectUri, state, country, codeChallenge);
+    }
+
+    public String oauthSignInUrl(String provider, String redirectUri, String state, String country,
+            String codeChallenge) {
+        return Social.oauthSignInUrl(core, provider, redirectUri, state, country, codeChallenge);
+    }
+
     public SignInResult completeGoogleSignUp(String ticket, String country) {
         return Social.completeGoogleSignUp(core, ticket, country);
     }
@@ -444,7 +457,7 @@ public final class FoxLoginClient {
         return Social.oauthSignInUrl(core, provider, redirectUri, state, country);
     }
 
-    /** {@link #handleRedirect(String, String)} without a state check. */
+    /** {@link #handleRedirect(String, String)} with the state the SDK kept. */
     public GoogleRedirectResult handleRedirect(String url) {
         return handleRedirect(url, null);
     }
@@ -460,11 +473,19 @@ public final class FoxLoginClient {
      *     not ask for: nobody is signed in and the link stays usable
      */
     public GoogleRedirectResult handleRedirect(String url, String expectedState) {
+        return handleRedirect(url, expectedState, null);
+    }
+
+    /**
+     * The same with the PKCE verifier of a social sign-in that the application kept. A magic link
+     * return uses the SDK's verifier here.
+     */
+    public GoogleRedirectResult handleRedirect(String url, String expectedState, String codeVerifier) {
         SignInResult magic = MagicLink.handleMagicLinkRedirect(core, url);
         if (magic != null) {
             return new GoogleRedirectResult.Completed(magic);
         }
-        return Social.handleRedirect(core, url, expectedState);
+        return Social.handleRedirect(core, url, expectedState, codeVerifier);
     }
 
     // ---- magic links (app.foxlogin.frontend.magiclink.MagicLink) ----
