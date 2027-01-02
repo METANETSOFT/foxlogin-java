@@ -151,7 +151,7 @@ class FrontendServerSplitTest {
             GoogleRedirectResult magic = full.handleRedirect("https://a.example/cb?fox_magic=t&fox_region=EU", "other");
             assertInstanceOf(SignInResult.SignedIn.class, assertInstanceOf(GoogleRedirectResult.Completed.class, magic).result());
             assertEquals(2, server.countCallsTo("/v1/client/sign_in/magic_link/verify"));
-            GoogleRedirectResult social = full.handleRedirect("https://a.example/cb?fox_code=c&fox_region=EU");
+            GoogleRedirectResult social = full.handleRedirect("https://a.example/cb?fox_code=c&fox_region=EU&state=s1", "s1");
             assertInstanceOf(GoogleRedirectResult.Completed.class, social);
             assertEquals(1, server.countCallsTo("/v1/client/oauth/token"));
             assertNull(full.handleRedirect("https://a.example/cb?nothing=1"));

@@ -266,10 +266,11 @@ or phone before sending anything.
 ```java
 // Sign-in page: redirect the browser (the redirect URI must be listed under Redirect URLs).
 String state = UUID.randomUUID().toString();          // keep it in the user's session
-response.sendRedirect(fox.googleSignInUrl("https://your.app/auth/callback", state, null));
+Pkce pkce = FoxLoginClient.createPkce();              // keep pkce.codeVerifier() there too
+response.sendRedirect(fox.googleSignInUrl("https://your.app/auth/callback", state, null, pkce.codeChallenge()));
 
-// https://your.app/auth/callback — pass the full URL and the state you kept:
-GoogleRedirectResult r = fox.handleRedirect(fullRequestUrl, state); // null: not a Fox Login return
+// https://your.app/auth/callback — pass the full URL and the state and verifier you kept:
+GoogleRedirectResult r = fox.handleRedirect(fullRequestUrl, state, codeVerifier); // null: not a Fox Login return
 if (r instanceof GoogleRedirectResult.Completed c) {
     SignInResult result = c.result(); // SignedIn, MfaRequired or MfaSetupRequired
 } else if (r instanceof GoogleRedirectResult.CountryRequired cr) {
